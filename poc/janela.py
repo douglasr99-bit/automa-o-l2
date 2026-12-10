@@ -35,6 +35,8 @@ import win32con
 import win32gui
 import win32process
 
+MSS = getattr(mss, "MSS", None) or mss.mss  # mss 10 renomeou mss.mss -> mss.MSS
+
 # --- Configuração --------------------------------------------------------------
 # Mova a pasta do jogo para fora do OneDrive (ex.: C:\Games\L2 Eirin) e ajuste aqui,
 # ou defina a variável de ambiente L2_EXE.
@@ -43,7 +45,7 @@ CAMINHO_EXE = os.environ.get(
 )
 NOMES_PROCESSO = {"l2.exe"}
 CLASSES_IGNORADAS = {"ActiveAnticheatUpdaterWindow"}  # janelinha 301x301 do updater
-CLASSE_JANELA = None  # depois do 1º teste, copie aqui a classe impressa da janela do jogo
+CLASSE_JANELA = "l2UnrealWWindowsViewportWindow"  # classe da janela do jogo (confirmada)
 TAMANHO_ESPERADO = (1356, 695)  # área cliente
 TAMANHO_MINIMO = (800, 600)  # menor que isso não é a janela do jogo (splash, updater...)
 
@@ -186,23 +188,37 @@ def para_tela(regiao, ponto):
 # --- Captura -------------------------------------------------------------------
 def capturar(regiao):
     """Imagem BGR (formato do OpenCV) da região. A janela não pode estar coberta."""
-    with mss.mss() as sct:
+    with MSS() as sct:
         return np.array(sct.grab(regiao))[:, :, :3]
 
 
-def salvar_png(img, pasta, prefixo):
-    pasta.mkdir(parents=True, exist_ok=True)
-    caminho = pasta / f"{prefixo}_{datetime.now():%Y%m%d_%H%M%S}.png"
-    cv2.imwrite(str(caminho), img)
+# cv2.imwrite/cv2.imread falham EM SILÊNCIO no Windows quando o caminho tem acento
+# ("Área de Trabalho"). Por isso codificamos em memória e gravamos com o numpy.
+def gravar_png(caminho, img):
+    caminho = Path(caminho)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        raise RuntimeError(f"Falha ao codificar PNG: {caminho}")
+    buf.tofile(str(caminho))
     return caminho
+
+
+def ler_png(caminho):
+    img = cv2.imdecode(np.fromfile(str(caminho), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise RuntimeError(f"Falha ao ler imagem: {caminho}")
+    return img
+
+
+def salvar_png(img, pasta, prefixo):
+    return gravar_png(Path(pasta) / f"{prefixo}_{datetime.now():%Y%m%d_%H%M%S}.png", img)
 
 
 def criar_template_entrar(regiao):
     x, y, w, h = ROI_BOTAO_ENTRAR
     recorte = capturar(regiao)[y:y + h, x:x + w]
-    TEMPLATE_ENTRAR.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(TEMPLATE_ENTRAR), recorte)
-    return TEMPLATE_ENTRAR
+    return gravar_png(TEMPLATE_ENTRAR, recorte)
 
 
 def achar_template(img, template):
@@ -261,7 +277,7 @@ def fazer_login(hwnd, regiao):
     if not TEMPLATE_ENTRAR.exists():
         sys.exit(f"Template não encontrado: {TEMPLATE_ENTRAR}\n"
                  "Com o jogo na tela de login, rode: python janela.py --criar-template")
-    template = cv2.imread(str(TEMPLATE_ENTRAR))
+    template = ler_png(TEMPLATE_ENTRAR)
 
     usuario = os.environ.get("L2_USUARIO") or input("Usuário: ")
     senha = os.environ.get("L2_SENHA") or getpass.getpass("Senha: ")

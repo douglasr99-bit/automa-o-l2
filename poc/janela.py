@@ -43,7 +43,7 @@ MSS = getattr(mss, "MSS", None) or mss.mss  # mss 10 renomeou mss.mss -> mss.MSS
 CAMINHO_EXE = os.environ.get(
     "L2_EXE", r"C:\Users\dougl\OneDrive\Área de Trabalho\L2 Eirin\system\l2.exe"
 )
-NOMES_PROCESSO = {"l2.exe"}
+NOMES_PROCESSO = {"l2.bin"}
 CLASSES_IGNORADAS = {"ActiveAnticheatUpdaterWindow"}  # janelinha 301x301 do updater
 CLASSE_JANELA = "l2UnrealWWindowsViewportWindow"  # classe da janela do jogo (confirmada)
 TAMANHO_ESPERADO = (1356, 695)  # área cliente

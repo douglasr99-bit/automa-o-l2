@@ -1,0 +1,22 @@
+# Arquivos do cliente do jogo: grandes (GB) e não são nossos para redistribuir
+system/
+SysTextures/
+Textures/
+*.utx
+*.dat
+*.u
+*.ukx
+*.usx
+*.unr
+
+# Capturas geradas pelo agente (viram centenas de arquivos)
+poc/prints/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Credenciais e configurações locais
+.env

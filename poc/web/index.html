@@ -48,7 +48,7 @@
   dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
   dt { color: var(--suave); }
   dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
-  .barra { display: grid; grid-template-columns: 30px 1fr 64px; gap: 8px; align-items: center;
+  .barra { display: grid; grid-template-columns: 26px 1fr 50px 96px; gap: 8px; align-items: center;
            margin-bottom: 8px; font-variant-numeric: tabular-nums; }
   .barra .nome { color: var(--suave); font-size: 12px; font-weight: 600; }
   .barra .trilho { height: 14px; background: var(--bg); border: 1px solid var(--borda);
@@ -56,6 +56,9 @@
   .barra .preenchido { height: 100%; width: 0; transition: width .15s linear; }
   .barra .pct { text-align: right; font-weight: 600; }
   .barra.suspeita .pct { color: var(--aviso); }
+  .barra .num { text-align: right; font-size: 12px; color: var(--texto); white-space: nowrap; }
+  .barra .num.erro { color: var(--erro); }
+  .barra .num.aviso { color: var(--aviso); }
   #bCp .preenchido { background: #d9a21b; }
   #bHp .preenchido { background: #c8352b; }
   #bMp .preenchido { background: #2f6fd1; }
@@ -102,12 +105,15 @@
     <section class="caixa">
       <h2>Personagem (lido da tela)</h2>
       <div class="barra" id="bCp"><span class="nome">CP</span>
-        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span></div>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span><span class="num">—</span></div>
       <div class="barra" id="bHp"><span class="nome">HP</span>
-        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span></div>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span><span class="num">—</span></div>
       <div class="barra" id="bMp"><span class="nome">MP</span>
-        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span></div>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span><span class="num">—</span></div>
       <div class="nota" id="notaBarras">—</div>
+      <div class="nota" id="notaNumeros">—</div>
+      <div class="controles"><button id="btnRecarregar" type="button">Recarregar ROIs e templates</button>
+        <span id="msgRecarregar"></span></div>
     </section>
 
     <section class="caixa">
@@ -228,6 +234,40 @@ function atualizarBarras(barras, tempoMs) {
     `leitura em ${fmt(tempoMs, 3)} ms · precisão ≈ 1 px (0,65%)`;
 }
 
+// ---- Números atual/máximo (template matching dos dígitos) ----
+function atualizarNumeros(numeros, tempoMs) {
+  let semTemplates = false;
+  for (const [nome, id] of [["cp", "bCp"], ["hp", "bHp"], ["mp", "bMp"]]) {
+    const el = $(id).querySelector(".num"), n = numeros && numeros[nome];
+    el.className = "num";
+    if (!n) { el.textContent = "—"; continue; }
+    if (n.motivo === "sem templates") { semTemplates = true; el.textContent = "—"; continue; }
+    if (!n.valido) {
+      el.textContent = n.texto || "?";
+      el.classList.add("erro");
+      el.title = n.motivo;
+    } else {
+      el.textContent = `${n.atual}/${n.maximo}`;
+      if (!n.coerente) el.classList.add("aviso");
+      el.title = n.coerente ? `${n.pct}% · coerente com a barra` : `${n.pct}% · NÃO bate com a barra`;
+    }
+  }
+  $("notaNumeros").textContent = !numeros ? "" : semTemplates
+    ? "números: sem templates — rode python numeros.py coletar …"
+    : `números lidos em ${fmt(tempoMs, 2)} ms · vermelho = ilegível · amarelo = não bate com a barra`;
+}
+
+$("btnRecarregar").addEventListener("click", async () => {
+  $("msgRecarregar").textContent = "recarregando…";
+  try {
+    const j = await (await fetch("/api/recarregar", { method: "POST" })).json();
+    $("msgRecarregar").textContent = `${j.templates} templates` +
+      (j.faltando.length ? ` · faltam: ${j.faltando.join(" ")}` : " · 0–9 e / completos");
+  } catch (e) {
+    $("msgRecarregar").textContent = "erro ao recarregar";
+  }
+});
+
 // ---- Status ----
 function definirStatus(texto, classe) {
   const s = $("status");
@@ -281,6 +321,7 @@ fonte.onmessage = (ev) => {
 
   desenharGrafico(d.serie || [], lat.p95);
   atualizarBarras(d.barras, d.tempo_barras_ms);
+  atualizarNumeros(d.numeros, d.tempo_numeros_ms);
 };
 </script>
 </body>

@@ -40,6 +40,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from barras import carregar_rois, desenhar_rois, ler_barras
+from numeros import carregar_templates, ler_numeros
 from janela import (MSS, PASTA_PRINTS, eh_janela_principal, listar_janelas_processo,
                     regiao_cliente, salvar_png, tornar_dpi_aware)
 
@@ -126,12 +127,17 @@ class Estado:
             t0 = time.perf_counter()
             dados["barras"] = ler_barras(frame, ROIS)
             dados["tempo_barras_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+            t0 = time.perf_counter()
+            dados["numeros"] = ler_numeros(frame, ROIS, TEMPLATES, dados["barras"])
+            dados["tempo_numeros_ms"] = round((time.perf_counter() - t0) * 1000, 3)
         else:
-            dados["barras"], dados["tempo_barras_ms"] = None, None
+            dados["barras"] = dados["numeros"] = None
+            dados["tempo_barras_ms"] = dados["tempo_numeros_ms"] = None
         return dados
 
 
 ROIS = carregar_rois()  # rois.json: coordenadas relativas à área cliente
+TEMPLATES = carregar_templates()  # templates/digitos/*.png (python numeros.py coletar ...)
 estado = Estado()
 parar = threading.Event()
 
@@ -374,6 +380,15 @@ async def preview(request: Request, fps: float = 10.0, qualidade: int = 70, esca
 
     return StreamingResponse(gerar(), media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/recarregar")
+def recarregar():
+    """Relê rois.json e os templates de dígitos sem reiniciar o painel."""
+    global ROIS, TEMPLATES
+    ROIS, TEMPLATES = carregar_rois(), carregar_templates()
+    faltando = [c for c in "0123456789/" if c not in TEMPLATES]
+    return {"ok": True, "templates": sum(len(v) for v in TEMPLATES.values()), "faltando": faltando}
 
 
 @app.post("/api/print")

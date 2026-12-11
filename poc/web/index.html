@@ -48,6 +48,18 @@
   dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
   dt { color: var(--suave); }
   dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
+  .barra { display: grid; grid-template-columns: 30px 1fr 64px; gap: 8px; align-items: center;
+           margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+  .barra .nome { color: var(--suave); font-size: 12px; font-weight: 600; }
+  .barra .trilho { height: 14px; background: var(--bg); border: 1px solid var(--borda);
+                   border-radius: 3px; overflow: hidden; }
+  .barra .preenchido { height: 100%; width: 0; transition: width .15s linear; }
+  .barra .pct { text-align: right; font-weight: 600; }
+  .barra.suspeita .pct { color: var(--aviso); }
+  #bCp .preenchido { background: #d9a21b; }
+  #bHp .preenchido { background: #c8352b; }
+  #bMp .preenchido { background: #2f6fd1; }
+  .nota { color: var(--suave); font-size: 12px; margin-top: 4px; }
   #alerta { display: none; margin-bottom: 10px; padding: 8px 10px; border-radius: 6px; font-size: 13px;
             background: rgba(210,153,34,.12); color: var(--aviso); border: 1px solid rgba(210,153,34,.3); }
 </style>
@@ -80,12 +92,24 @@
           <option value="0.5">50%</option>
         </select>
       </label>
+      <label><input type="checkbox" id="chkRois"> Mostrar ROIs</label>
       <button id="btnPrint" type="button">Salvar print (PNG)</button>
       <span id="msgPrint"></span>
     </div>
   </section>
 
   <div class="lateral">
+    <section class="caixa">
+      <h2>Personagem (lido da tela)</h2>
+      <div class="barra" id="bCp"><span class="nome">CP</span>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span></div>
+      <div class="barra" id="bHp"><span class="nome">HP</span>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span></div>
+      <div class="barra" id="bMp"><span class="nome">MP</span>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span></div>
+      <div class="nota" id="notaBarras">—</div>
+    </section>
+
     <section class="caixa">
       <h2>Desempenho da captura</h2>
       <div class="metricas">
@@ -131,8 +155,10 @@ const fmt = (v, casas = 1) => (v === null || v === undefined) ? "—" : Number(v
 // ---- Preview (MJPEG) ----
 function atualizarPreview() {
   const fps = $("selFps").value, escala = $("selEscala").value;
-  $("preview").src = `/preview?fps=${fps}&escala=${escala}&t=${Date.now()}`;
+  const rois = $("chkRois").checked ? 1 : 0;
+  $("preview").src = `/preview?fps=${fps}&escala=${escala}&rois=${rois}&t=${Date.now()}`;
 }
+$("chkRois").addEventListener("change", atualizarPreview);
 $("selFps").addEventListener("change", atualizarPreview);
 $("selEscala").addEventListener("change", atualizarPreview);
 atualizarPreview();
@@ -187,6 +213,21 @@ function desenharGrafico(serie, p95) {
   $("escalaY").textContent = `topo = ${maxY.toFixed(1)} ms`;
 }
 
+// ---- Barras CP/HP/MP ----
+function atualizarBarras(barras, tempoMs) {
+  for (const [nome, id] of [["cp", "bCp"], ["hp", "bHp"], ["mp", "bMp"]]) {
+    const el = $(id), b = barras && barras[nome];
+    el.querySelector(".preenchido").style.width = b ? `${b.pct}%` : "0";
+    el.querySelector(".pct").textContent = b ? `${fmt(b.pct)}%` : "—";
+    el.classList.toggle("suspeita", !!b && !b.valida);
+    el.title = b ? `confiança ${b.confianca}` : "";
+  }
+  const suspeitas = barras ? Object.entries(barras).filter(([, b]) => !b.valida).map(([n]) => n.toUpperCase()) : [];
+  $("notaBarras").textContent = !barras ? "sem frame" :
+    (suspeitas.length ? `leitura suspeita: ${suspeitas.join(", ")} (ROI fora da barra?) · ` : "") +
+    `leitura em ${fmt(tempoMs, 3)} ms · precisão ≈ 1 px (0,65%)`;
+}
+
 // ---- Status ----
 function definirStatus(texto, classe) {
   const s = $("status");
@@ -239,6 +280,7 @@ fonte.onmessage = (ev) => {
   }
 
   desenharGrafico(d.serie || [], lat.p95);
+  atualizarBarras(d.barras, d.tempo_barras_ms);
 };
 </script>
 </body>

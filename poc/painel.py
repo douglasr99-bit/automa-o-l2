@@ -39,6 +39,7 @@ import win32gui
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from barras import carregar_rois, desenhar_rois, ler_barras
 from janela import (MSS, PASTA_PRINTS, eh_janela_principal, listar_janelas_processo,
                     regiao_cliente, salvar_png, tornar_dpi_aware)
 
@@ -117,9 +118,20 @@ class Estado:
             dados["serie"] = [round(float(v), 2) for v in lat]
         else:
             dados["latencia"], dados["serie"] = None, []
+
+        # Leitura das barras no último frame (~0,1 ms): feita aqui, sob demanda, para não
+        # pesar no loop de captura. No agente, ela vai para o loop de decisão.
+        _, frame = self.ultimo_frame()
+        if frame is not None and ROIS is not None:
+            t0 = time.perf_counter()
+            dados["barras"] = ler_barras(frame, ROIS)
+            dados["tempo_barras_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+        else:
+            dados["barras"], dados["tempo_barras_ms"] = None, None
         return dados
 
 
+ROIS = carregar_rois()  # rois.json: coordenadas relativas à área cliente
 estado = Estado()
 parar = threading.Event()
 
@@ -330,7 +342,9 @@ async def eventos(request: Request):
                              headers={"Cache-Control": "no-cache"})
 
 
-def codificar_jpeg(frame, qualidade, escala):
+def codificar_jpeg(frame, qualidade, escala, rois=False):
+    if rois:
+        frame = desenhar_rois(frame, ROIS)  # desenha numa cópia: o frame publicado não muda
     if escala != 1.0:
         frame = cv2.resize(frame, None, fx=escala, fy=escala, interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", np.ascontiguousarray(frame),
@@ -339,7 +353,8 @@ def codificar_jpeg(frame, qualidade, escala):
 
 
 @app.get("/preview")
-async def preview(request: Request, fps: float = 10.0, qualidade: int = 70, escala: float = 1.0):
+async def preview(request: Request, fps: float = 10.0, qualidade: int = 70, escala: float = 1.0,
+                  rois: bool = False):
     fps = min(max(fps, 1.0), 30.0)
     qualidade = min(max(qualidade, 30), 95)
     escala = min(max(escala, 0.25), 1.0)
@@ -351,7 +366,7 @@ async def preview(request: Request, fps: float = 10.0, qualidade: int = 70, esca
             if frame is not None and seq != ultimo:
                 ultimo = seq
                 # codificar JPEG custa CPU: roda fora do event loop e fora da captura
-                jpg = await asyncio.to_thread(codificar_jpeg, frame, qualidade, escala)
+                jpg = await asyncio.to_thread(codificar_jpeg, frame, qualidade, escala, rois)
                 if jpg:
                     yield (b"--frame\r\nContent-Type: image/jpeg\r\n"
                            b"Content-Length: " + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")

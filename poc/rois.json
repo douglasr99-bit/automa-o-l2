@@ -1,0 +1,10 @@
+{
+  "_comentario": "ROIs relativas à ÁREA CLIENTE do jogo (1356x695). Se o tamanho da janela mudar, refaça as medidas.",
+  "tamanho_cliente": [1356, 695],
+  "barras": {
+    "cp": {"x0": 23, "x1": 175, "y_bar": [30, 37], "linhas_leitura": [36, 37], "hue": [[10, 30]]},
+    "hp": {"x0": 23, "x1": 175, "y_bar": [43, 50], "linhas_leitura": [49, 50], "hue": [[0, 10], [170, 179]]},
+    "mp": {"x0": 23, "x1": 175, "y_bar": [56, 63], "linhas_leitura": [62, 63], "hue": [[95, 125]]}
+  },
+  "barras_limiares": {"s_min": 100, "v_min": 90}
+}

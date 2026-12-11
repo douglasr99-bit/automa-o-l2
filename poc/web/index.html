@@ -63,6 +63,11 @@
   #bHp .preenchido { background: #c8352b; }
   #bMp .preenchido { background: #2f6fd1; }
   .nota { color: var(--suave); font-size: 12px; margin-top: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--bg); border: 1px solid var(--borda); border-radius: 999px;
+          padding: 2px 9px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .chip.sumindo { border-color: var(--aviso); color: var(--aviso); }
+  .chip small { color: var(--suave); margin-left: 4px; }
   #alerta { display: none; margin-bottom: 10px; padding: 8px 10px; border-radius: 6px; font-size: 13px;
             background: rgba(210,153,34,.12); color: var(--aviso); border: 1px solid rgba(210,153,34,.3); }
 </style>
@@ -114,6 +119,30 @@
       <div class="nota" id="notaNumeros">—</div>
       <div class="controles"><button id="btnRecarregar" type="button">Recarregar ROIs e templates</button>
         <span id="msgRecarregar"></span></div>
+    </section>
+
+    <section class="caixa">
+      <h2>Buffs ativos <span id="bfContagem" style="text-transform:none"></span></h2>
+      <div class="chips" id="bfChips"><span class="nota">—</span></div>
+      <div class="nota" id="notaBuffs">—</div>
+      <div class="controles"><button id="btnColetarBuffs" type="button">Salvar ícones novos</button>
+        <span id="msgBuffs"></span></div>
+    </section>
+
+    <section class="caixa">
+      <h2>Progresso (XP)</h2>
+      <div class="metricas">
+        <div class="metrica"><div class="rotulo">XP atual</div>
+          <span class="valor" id="xAtual">—</span><span class="unidade">%</span></div>
+        <div class="metrica"><div class="rotulo">XP por hora</div>
+          <span class="valor" id="xHora">—</span><span class="unidade">%/h</span></div>
+        <div class="metrica"><div class="rotulo">Próximo nível em</div>
+          <span class="valor" id="xEta">—</span></div>
+        <div class="metrica"><div class="rotulo">Níveis ganhos</div>
+          <span class="valor" id="xSubidas">—</span></div>
+      </div>
+      <div class="nota" id="notaXp">—</div>
+      <div class="controles"><button id="btnZerarXp" type="button">Zerar medição de XP</button></div>
     </section>
 
     <section class="caixa">
@@ -261,10 +290,73 @@ $("btnRecarregar").addEventListener("click", async () => {
   $("msgRecarregar").textContent = "recarregando…";
   try {
     const j = await (await fetch("/api/recarregar", { method: "POST" })).json();
-    $("msgRecarregar").textContent = `${j.templates} templates` +
-      (j.faltando.length ? ` · faltam: ${j.faltando.join(" ")}` : " · 0–9 e / completos");
+    $("msgRecarregar").textContent =
+      `barras: ${j.templates} templates` + (j.faltando.length ? ` (faltam ${j.faltando.join(" ")})` : " (completos)") +
+      ` · XP: ${j.templates_xp}` + (j.faltando_xp.length ? ` (faltam ${j.faltando_xp.join(" ")})` : " (completos)") +
+      ` · buffs: ${j.buffs} ícones`;
   } catch (e) {
     $("msgRecarregar").textContent = "erro ao recarregar";
+  }
+});
+
+// ---- XP% e XP/hora ----
+function formatarHoras(h) {
+  if (h === null || h === undefined) return "—";
+  const min = Math.round(h * 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}`;
+}
+
+function atualizarXp(xp, tempoMs) {
+  if (!xp) { $("notaXp").textContent = "sem frame"; return; }
+  const l = xp.leitura || {};
+  $("xAtual").textContent = xp.xp === null ? "—" : xp.xp.toFixed(4);
+  $("xHora").textContent = xp.xp_h === null ? "—" : xp.xp_h.toFixed(3);
+  $("xEta").textContent = formatarHoras(xp.eta_h);
+  $("xSubidas").textContent = xp.subidas;
+  let nota;
+  if (l.motivo === "sem templates") nota = "sem templates — rode python xp.py coletar …";
+  else if (!l.valido) nota = `leitura atual inválida (${l.texto || "vazio"}: ${l.motivo})`;
+  else nota = `lido: ${l.texto}%`;
+  nota += xp.janela_min ? ` · taxa sobre ${xp.janela_min} min` : " · aguardando a XP mudar para calcular a taxa";
+  if (tempoMs !== null && tempoMs !== undefined) nota += ` · ${fmt(tempoMs, 2)} ms`;
+  $("notaXp").textContent = nota;
+}
+
+$("btnZerarXp").addEventListener("click", async () => {
+  await fetch("/api/xp/zerar", { method: "POST" });
+});
+
+// ---- Buffs ----
+function atualizarBuffs(b, tempoMs) {
+  if (!b) { $("notaBuffs").textContent = "sem frame"; return; }
+  const nomes = Object.keys(b.ativos).sort();
+  $("bfContagem").textContent = `(${nomes.length})`;
+  const chips = $("bfChips");
+  chips.replaceChildren(...nomes.map((n) => {
+    const a = b.ativos[n], el = document.createElement("span");
+    el.className = "chip" + (a.visto_ha_s > 0.5 ? " sumindo" : "");
+    el.textContent = n;
+    const s = document.createElement("small");
+    s.textContent = a.ha_s < 60 ? `${Math.round(a.ha_s)}s` : `${Math.round(a.ha_s / 60)}min`;
+    el.appendChild(s);
+    el.title = a.visto_ha_s > 0.5 ? `não visto há ${a.visto_ha_s}s (piscando/acabando?)` : "visível";
+    return el;
+  }));
+  if (!nomes.length) chips.innerHTML = '<span class="nota">nenhum buff identificado</span>';
+  let nota = `${b.slots} ícones na tela · ${b.desconhecidos} sem nome · biblioteca: ${b.biblioteca}`;
+  if (b.desconhecidos) nota += " · use “Salvar ícones novos” e nomeie os arquivos";
+  if (tempoMs !== null && tempoMs !== undefined) nota += ` · ${fmt(tempoMs, 2)} ms`;
+  $("notaBuffs").textContent = nota;
+}
+
+$("btnColetarBuffs").addEventListener("click", async () => {
+  $("msgBuffs").textContent = "salvando…";
+  try {
+    const j = await (await fetch("/api/buffs/coletar", { method: "POST" })).json();
+    $("msgBuffs").textContent = !j.ok ? `erro: ${j.erro}` :
+      j.novos ? `${j.novos} ícones em templates\\buffs\\_novos — nomeie e clique em Recarregar` : "nenhum ícone novo";
+  } catch (e) {
+    $("msgBuffs").textContent = "erro ao salvar";
   }
 });
 
@@ -322,6 +414,8 @@ fonte.onmessage = (ev) => {
   desenharGrafico(d.serie || [], lat.p95);
   atualizarBarras(d.barras, d.tempo_barras_ms);
   atualizarNumeros(d.numeros, d.tempo_numeros_ms);
+  atualizarXp(d.xp, d.tempo_xp_ms);
+  atualizarBuffs(d.buffs, d.tempo_buffs_ms);
 };
 </script>
 </body>

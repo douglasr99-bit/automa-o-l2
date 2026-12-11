@@ -40,7 +40,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from barras import carregar_rois, desenhar_rois, ler_barras
+from buffs import (RastreadorBuffs, carregar_biblioteca, coletar_novos, desenhar_buffs,
+                   ler_buffs)
 from numeros import carregar_templates, ler_numeros
+from xp import RastreadorXP, carregar_templates_xp, ler_xp
 from janela import (MSS, PASTA_PRINTS, eh_janela_principal, listar_janelas_processo,
                     regiao_cliente, salvar_png, tornar_dpi_aware)
 
@@ -130,14 +133,32 @@ class Estado:
             t0 = time.perf_counter()
             dados["numeros"] = ler_numeros(frame, ROIS, TEMPLATES, dados["barras"])
             dados["tempo_numeros_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+            t0 = time.perf_counter()
+            leitura_xp = ler_xp(frame, ROIS, TEMPLATES_XP)
+            dados["tempo_xp_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+            RASTREADOR_XP.atualizar(agora, leitura_xp)
+            dados["xp"] = {"leitura": leitura_xp, **RASTREADOR_XP.resumo(agora)}
+            t0 = time.perf_counter()
+            leitura_buffs = ler_buffs(frame, ROIS, BIBLIOTECA_BUFFS)
+            dados["tempo_buffs_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+            RASTREADOR_BUFFS.atualizar(agora, leitura_buffs)
+            dados["buffs"] = {"slots": len(leitura_buffs["icones"]),
+                              "desconhecidos": leitura_buffs["desconhecidos"],
+                              "biblioteca": len(BIBLIOTECA_BUFFS),
+                              "ativos": RASTREADOR_BUFFS.ativos(agora)}
         else:
-            dados["barras"] = dados["numeros"] = None
-            dados["tempo_barras_ms"] = dados["tempo_numeros_ms"] = None
+            dados["barras"] = dados["numeros"] = dados["xp"] = dados["buffs"] = None
+            dados["tempo_barras_ms"] = dados["tempo_numeros_ms"] = dados["tempo_xp_ms"] = None
+            dados["tempo_buffs_ms"] = None
         return dados
 
 
 ROIS = carregar_rois()  # rois.json: coordenadas relativas à área cliente
 TEMPLATES = carregar_templates()  # templates/digitos/*.png (python numeros.py coletar ...)
+TEMPLATES_XP = carregar_templates_xp()  # templates/xp/*.png (python xp.py coletar ...)
+RASTREADOR_XP = RastreadorXP(janela_s=900)  # XP/hora numa janela de 15 min
+BIBLIOTECA_BUFFS = carregar_biblioteca()  # templates/buffs/*.png (nomeados por você)
+RASTREADOR_BUFFS = RastreadorBuffs(tolerancia_s=2.0)  # tolera o piscar do ícone
 estado = Estado()
 parar = threading.Event()
 
@@ -350,7 +371,9 @@ async def eventos(request: Request):
 
 def codificar_jpeg(frame, qualidade, escala, rois=False):
     if rois:
+        copia = frame
         frame = desenhar_rois(frame, ROIS)  # desenha numa cópia: o frame publicado não muda
+        desenhar_buffs(frame, ler_buffs(copia, ROIS, BIBLIOTECA_BUFFS), ROIS)
     if escala != 1.0:
         frame = cv2.resize(frame, None, fx=escala, fy=escala, interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", np.ascontiguousarray(frame),
@@ -385,10 +408,32 @@ async def preview(request: Request, fps: float = 10.0, qualidade: int = 70, esca
 @app.post("/api/recarregar")
 def recarregar():
     """Relê rois.json e os templates de dígitos sem reiniciar o painel."""
-    global ROIS, TEMPLATES
-    ROIS, TEMPLATES = carregar_rois(), carregar_templates()
+    global ROIS, TEMPLATES, TEMPLATES_XP, BIBLIOTECA_BUFFS
+    ROIS, TEMPLATES, TEMPLATES_XP = carregar_rois(), carregar_templates(), carregar_templates_xp()
+    BIBLIOTECA_BUFFS = carregar_biblioteca()
     faltando = [c for c in "0123456789/" if c not in TEMPLATES]
-    return {"ok": True, "templates": sum(len(v) for v in TEMPLATES.values()), "faltando": faltando}
+    faltando_xp = [c for c in "0123456789." if c not in TEMPLATES_XP]
+    return {"ok": True, "templates": sum(len(v) for v in TEMPLATES.values()), "faltando": faltando,
+            "templates_xp": sum(len(v) for v in TEMPLATES_XP.values()), "faltando_xp": faltando_xp,
+            "buffs": len(BIBLIOTECA_BUFFS)}
+
+
+@app.post("/api/buffs/coletar")
+async def coletar_buffs():
+    """Salva em templates/buffs/_novos/ os ícones do frame atual que ainda não têm nome."""
+    _, frame = estado.ultimo_frame()
+    if frame is None:
+        return JSONResponse({"ok": False, "erro": "nenhum frame capturado ainda"}, status_code=409)
+    salvos = await asyncio.to_thread(coletar_novos, frame, ROIS, BIBLIOTECA_BUFFS)
+    return {"ok": True, "novos": len(salvos), "pasta": str(salvos[0].parent) if salvos else None}
+
+
+@app.post("/api/xp/zerar")
+def zerar_xp():
+    """Recomeça a medição de XP/hora (ex.: ao trocar de mapa ou de estratégia)."""
+    global RASTREADOR_XP
+    RASTREADOR_XP = RastreadorXP(janela_s=900)
+    return {"ok": True}
 
 
 @app.post("/api/print")

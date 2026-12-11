@@ -194,15 +194,35 @@ def offset_cliente(hwnd):
     return x - rect.left, y - rect.top
 
 
-def criar_captura_janela(hwnd, fps_alvo, sem_borda):
+def criar_captura_janela(hwnd, fps_alvo, recursos):
     from windows_capture import WindowsCapture  # só exigido no modo janela
 
     return WindowsCapture(
         cursor_capture=False,
-        draw_border=False if sem_borda else None,  # sem a borda amarela (Windows 11)
-        minimum_update_interval=int(1000 / fps_alvo) if fps_alvo > 0 else None,
+        # sem a borda amarela: só no Windows 11
+        draw_border=False if recursos["sem_borda"] else None,
+        # limite de FPS feito pelo próprio Windows: só em versões recentes do Windows 11
+        minimum_update_interval=(int(1000 / fps_alvo)
+                                 if recursos["intervalo"] and fps_alvo > 0 else None),
         window_hwnd=hwnd,  # pelo HWND: o título muda depois do login
     )
+
+
+def desligar_recurso(recursos, erro):
+    """Desliga o recurso opcional que o Windows recusou. Devolve False se não sobrou nenhum."""
+    msg = str(erro).lower()
+    if recursos["intervalo"] and "update interval" in msg:
+        recursos["intervalo"] = False
+    elif recursos["sem_borda"] and "border" in msg:
+        recursos["sem_borda"] = False
+    elif recursos["intervalo"]:  # mensagem desconhecida: desliga um opcional por vez
+        recursos["intervalo"] = False
+    elif recursos["sem_borda"]:
+        recursos["sem_borda"] = False
+    else:
+        return False
+    print(f"Captura de janela: recurso não suportado, tentando sem ele ({erro})")
+    return True
 
 
 def loop_captura_janela(fps_alvo):
@@ -212,7 +232,8 @@ def loop_captura_janela(fps_alvo):
     O FPS mostra quantos frames o Windows entregou, o que revela se o jogo reduz o FPS
     quando perde o foco.
     """
-    sem_borda = True
+    recursos = {"intervalo": True, "sem_borda": True}  # opcionais; desligados se o Windows recusar
+    periodo = 1.0 / fps_alvo if fps_alvo > 0 else 0.0
     while not parar.is_set():
         hwnd = procurar_janela()
         if hwnd is None:
@@ -221,11 +242,18 @@ def loop_captura_janela(fps_alvo):
             continue
 
         encerrada = threading.Event()
+        ultimo_frame = [0.0]
 
         def on_frame_arrived(frame, controle):
             if parar.is_set():
                 controle.stop()
                 return
+            # Sem o limite do Windows, o limite de FPS é feito aqui: descarta o frame
+            # ANTES de copiar, então frames descartados quase não custam nada.
+            agora = time.perf_counter()
+            if periodo and not recursos["intervalo"] and agora - ultimo_frame[0] < periodo:
+                return
+            ultimo_frame[0] = agora
             try:
                 t0 = time.perf_counter()
                 regiao = regiao_cliente(hwnd)
@@ -251,12 +279,11 @@ def loop_captura_janela(fps_alvo):
             encerrada.set()
 
         try:
-            cap = criar_captura_janela(hwnd, fps_alvo, sem_borda)
+            cap = criar_captura_janela(hwnd, fps_alvo, recursos)
             cap.frame_handler, cap.closed_handler = on_frame_arrived, on_closed
             controle = cap.start_free_threaded()
         except Exception as e:
-            if sem_borda:  # Windows 10 não permite tirar a borda: tenta de novo com ela
-                sem_borda = False
+            if desligar_recurso(recursos, e):
                 continue
             estado.falhar(f"não consegui iniciar a captura de janela: {e}")
             parar.wait(2.0)

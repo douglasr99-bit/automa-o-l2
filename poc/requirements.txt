@@ -4,3 +4,5 @@ mss
 pydirectinput
 opencv-python
 numpy
+fastapi
+uvicorn

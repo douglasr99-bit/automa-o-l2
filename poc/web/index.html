@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel do agente L2</title>
+<style>
+  :root {
+    --bg: #0f1216; --painel: #171b21; --borda: #262c35; --texto: #e6e9ee;
+    --suave: #8b94a3; --ok: #3fb950; --aviso: #d29922; --erro: #f85149;
+    --linha: #58a6ff; --p95: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px;
+           border-bottom: 1px solid var(--borda); }
+  header h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  #titulo { color: var(--suave); }
+  .pilula { margin-left: auto; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+            font-weight: 600; background: var(--borda); }
+  .pilula.ok { background: rgba(63,185,80,.15); color: var(--ok); }
+  .pilula.aviso { background: rgba(210,153,34,.15); color: var(--aviso); }
+  .pilula.erro { background: rgba(248,81,73,.15); color: var(--erro); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .caixa { background: var(--painel); border: 1px solid var(--borda); border-radius: 8px; padding: 14px; }
+  .caixa h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+              color: var(--suave); margin: 0 0 10px; }
+  #preview { width: 100%; height: auto; display: block; border-radius: 4px; background: #000;
+             image-rendering: auto; }
+  .controles { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px;
+               color: var(--suave); font-size: 13px; }
+  select, button { background: var(--bg); color: var(--texto); border: 1px solid var(--borda);
+                   border-radius: 6px; padding: 5px 9px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--linha); }
+  #msgPrint { color: var(--suave); }
+  .metricas { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .metrica { background: var(--bg); border: 1px solid var(--borda); border-radius: 6px; padding: 10px; }
+  .metrica .rotulo { color: var(--suave); font-size: 12px; }
+  .metrica .valor { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .metrica .unidade { color: var(--suave); font-size: 12px; margin-left: 2px; }
+  .lateral { display: flex; flex-direction: column; gap: 16px; }
+  canvas { width: 100%; height: 160px; display: block; }
+  .legenda { display: flex; gap: 14px; color: var(--suave); font-size: 12px; margin-top: 6px; }
+  .legenda i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+  dt { color: var(--suave); }
+  dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
+  #alerta { display: none; margin-bottom: 10px; padding: 8px 10px; border-radius: 6px; font-size: 13px;
+            background: rgba(210,153,34,.12); color: var(--aviso); border: 1px solid rgba(210,153,34,.3); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Painel do agente L2</h1>
+  <span id="titulo">—</span>
+  <span id="status" class="pilula">conectando…</span>
+</header>
+
+<main>
+  <section class="caixa">
+    <h2>Captura ao vivo</h2>
+    <div id="alerta"></div>
+    <img id="preview" alt="Preview da área cliente do jogo">
+    <div class="controles">
+      <label>Preview
+        <select id="selFps">
+          <option value="5">5 FPS</option>
+          <option value="10" selected>10 FPS</option>
+          <option value="20">20 FPS</option>
+          <option value="30">30 FPS</option>
+        </select>
+      </label>
+      <label>Escala
+        <select id="selEscala">
+          <option value="1" selected>100%</option>
+          <option value="0.75">75%</option>
+          <option value="0.5">50%</option>
+        </select>
+      </label>
+      <button id="btnPrint" type="button">Salvar print (PNG)</button>
+      <span id="msgPrint"></span>
+    </div>
+  </section>
+
+  <div class="lateral">
+    <section class="caixa">
+      <h2>Desempenho da captura</h2>
+      <div class="metricas">
+        <div class="metrica"><div class="rotulo">FPS real</div>
+          <span class="valor" id="mFps">—</span><span class="unidade" id="mFpsAlvo"></span></div>
+        <div class="metrica"><div class="rotulo">Latência média</div>
+          <span class="valor" id="mMedia">—</span><span class="unidade">ms</span></div>
+        <div class="metrica"><div class="rotulo">Latência p95</div>
+          <span class="valor" id="mP95">—</span><span class="unidade">ms</span></div>
+        <div class="metrica"><div class="rotulo">Latência máx.</div>
+          <span class="valor" id="mMax">—</span><span class="unidade">ms</span></div>
+      </div>
+    </section>
+
+    <section class="caixa">
+      <h2>Latência por captura (últimas 300)</h2>
+      <canvas id="grafico"></canvas>
+      <div class="legenda">
+        <span><i style="background:var(--linha)"></i>latência</span>
+        <span><i style="background:var(--p95)"></i>p95</span>
+        <span id="escalaY"></span>
+      </div>
+    </section>
+
+    <section class="caixa">
+      <h2>Detalhes</h2>
+      <dl>
+        <dt>Frames</dt><dd id="dFrames">—</dd>
+        <dt>Idade do frame</dt><dd id="dIdade">—</dd>
+        <dt>Região</dt><dd id="dRegiao">—</dd>
+        <dt>Jogo em foco</dt><dd id="dFoco">—</dd>
+        <dt>Ativo há</dt><dd id="dUptime">—</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (v, casas = 1) => (v === null || v === undefined) ? "—" : Number(v).toFixed(casas);
+
+// ---- Preview (MJPEG) ----
+function atualizarPreview() {
+  const fps = $("selFps").value, escala = $("selEscala").value;
+  $("preview").src = `/preview?fps=${fps}&escala=${escala}&t=${Date.now()}`;
+}
+$("selFps").addEventListener("change", atualizarPreview);
+$("selEscala").addEventListener("change", atualizarPreview);
+atualizarPreview();
+
+// ---- Salvar print ----
+$("btnPrint").addEventListener("click", async () => {
+  $("msgPrint").textContent = "salvando…";
+  try {
+    const r = await fetch("/api/print", { method: "POST" });
+    const j = await r.json();
+    $("msgPrint").textContent = j.ok ? `salvo: ${j.arquivo.split(/[\\/]/).pop()}` : `erro: ${j.erro}`;
+  } catch (e) {
+    $("msgPrint").textContent = "erro ao salvar";
+  }
+});
+
+// ---- Gráfico de latência (canvas, sem bibliotecas) ----
+function desenharGrafico(serie, p95) {
+  const cv = $("grafico"), dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!serie.length) return;
+
+  const css = getComputedStyle(document.documentElement);
+  const maxY = Math.max(...serie, p95 || 0) * 1.15 || 1;
+  const y = (v) => h - 4 - (v / maxY) * (h - 8);
+  const x = (i) => (i / Math.max(299, serie.length - 1)) * w;
+
+  ctx.strokeStyle = css.getPropertyValue("--borda");
+  ctx.lineWidth = 1;
+  for (let k = 1; k < 4; k++) {
+    const gy = Math.round((h / 4) * k) + 0.5;
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+  }
+
+  if (p95) {
+    ctx.strokeStyle = css.getPropertyValue("--p95");
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(0, y(p95)); ctx.lineTo(w, y(p95)); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.strokeStyle = css.getPropertyValue("--linha");
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  serie.forEach((v, i) => (i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v))));
+  ctx.stroke();
+
+  $("escalaY").textContent = `topo = ${maxY.toFixed(1)} ms`;
+}
+
+// ---- Status ----
+function definirStatus(texto, classe) {
+  const s = $("status");
+  s.textContent = texto;
+  s.className = "pilula " + classe;
+}
+
+// ---- Métricas (SSE) ----
+const fonte = new EventSource("/eventos");
+fonte.onopen = () => definirStatus("conectado", "ok");
+fonte.onerror = () => definirStatus("desconectado", "erro");
+fonte.onmessage = (ev) => {
+  const d = JSON.parse(ev.data);
+  const lat = d.latencia || {};
+
+  $("titulo").textContent = d.titulo || "—";
+  $("mFps").textContent = fmt(d.fps);
+  $("mFpsAlvo").textContent = d.fps_alvo > 0 ? ` / ${fmt(d.fps_alvo, 0)}` : " / sem limite";
+  $("mMedia").textContent = fmt(lat.media, 2);
+  $("mP95").textContent = fmt(lat.p95, 2);
+  $("mMax").textContent = fmt(lat.max, 2);
+
+  $("dFrames").textContent = d.frames.toLocaleString("pt-BR");
+  $("dIdade").textContent = d.idade_frame_ms === null ? "—" : `${fmt(d.idade_frame_ms)} ms`;
+  $("dRegiao").textContent = d.regiao
+    ? `${d.regiao.width}×${d.regiao.height} em (${d.regiao.left}, ${d.regiao.top})` : "—";
+  $("dFoco").textContent = d.foco ? "sim" : "não";
+  $("dUptime").textContent = `${fmt(d.uptime_s, 0)} s`;
+
+  const alerta = $("alerta");
+  if (d.erro) {
+    definirStatus(d.erro, "erro");
+    alerta.style.display = "none";
+  } else if (!d.foco) {
+    definirStatus("capturando · jogo sem foco", "aviso");
+    alerta.textContent = "O jogo não está em foco: se outra janela estiver por cima, ela aparece na captura.";
+    alerta.style.display = "block";
+  } else {
+    definirStatus("capturando", "ok");
+    alerta.style.display = "none";
+  }
+
+  desenharGrafico(d.serie || [], lat.p95);
+};
+</script>
+</body>
+</html>

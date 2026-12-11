@@ -206,8 +206,16 @@ def loop_leitura(hz=10):
             proximo = time.perf_counter()  # atrasou: não tenta compensar em rajada
 
 
-def alternar_gravacao(fps_frames=None, escala=None):
-    """Liga/desliga a gravação (botão do painel ou tecla Pause). Devolve (ok, info)."""
+def alternar_gravacao(fps_frames=None, escala=None, acao=None):
+    """Liga/desliga a gravação. Devolve (ok, info).
+
+    acao="iniciar"/"parar" (botão do painel): pedido repetido é ignorado, então um
+    clique duplo não para a gravação que acabou de começar. acao=None (tecla Pause): alterna.
+    """
+    if acao == "iniciar" and GRAVADOR.ativo:
+        return True, str(GRAVADOR.pasta)
+    if acao == "parar" and not GRAVADOR.ativo:
+        return True, GRAVADOR.ultimo_resumo or "nenhuma gravação ativa"
     if GRAVADOR.ativo:
         return True, GRAVADOR.parar()
     with estado.lock:
@@ -534,7 +542,10 @@ def zerar_kills():
 async def gravacao_alternar(request: Request):
     """Inicia (com {"fps_frames", "escala"}) ou para a gravação de gameplay."""
     corpo = await request.json() if await request.body() else {}
-    ok, info = await asyncio.to_thread(alternar_gravacao, corpo.get("fps_frames"), corpo.get("escala"))
+    acao = corpo.get("acao")
+    if acao not in (None, "iniciar", "parar"):
+        return JSONResponse({"ok": False, "erro": "acao deve ser iniciar ou parar"}, status_code=400)
+    ok, info = await asyncio.to_thread(alternar_gravacao, corpo.get("fps_frames"), corpo.get("escala"), acao)
     if not ok:
         return JSONResponse({"ok": False, "erro": info}, status_code=409)
     return {"ok": True, "info": info, "status": GRAVADOR.status()}

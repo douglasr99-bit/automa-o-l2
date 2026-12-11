@@ -88,6 +88,8 @@ class MonitorEntrada(threading.Thread):
         self.foco = False
         self.mouse = None
         self._pause = False
+        self._t_atalho = float("-inf")
+        self.intervalo_atalho = 1.0  # s: Pause repetido mais rápido que isso é ignorado
 
     def snapshot(self):
         with self.lock:
@@ -107,7 +109,8 @@ class MonitorEntrada(threading.Thread):
             self.ao_evento(t, "desce", tecla, mouse)
         for tecla in sorted(antes - agora):  # inclui as soltas por perda de foco
             self.ao_evento(t, "sobe", tecla, mouse)
-        if pause and not self._pause:
+        if pause and not self._pause and t - self._t_atalho >= self.intervalo_atalho:
+            self._t_atalho = t
             self.ao_atalho()
         self._pause = pause
 

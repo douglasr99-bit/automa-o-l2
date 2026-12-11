@@ -387,6 +387,7 @@ function atualizarGravacao(g, e) {
       : "parada";
     st.title = u ? u.pasta : "";
   }
+  gravando = g.ativo;
   $("btnGravar").textContent = g.ativo ? "Parar gravação" : "Iniciar gravação";
   $("gvFps").disabled = $("gvEscala").disabled = g.ativo;
   let ent = e ? (e.foco ? `jogo em foco · mouse ${e.mouse ? e.mouse.join(", ") : "—"} · teclas: ${e.teclas.join(" ") || "—"}`
@@ -396,15 +397,23 @@ function atualizarGravacao(g, e) {
   $("gvEntrada").textContent = ent;
 }
 
+let gravando = false;
 $("btnGravar").addEventListener("click", async () => {
-  const corpo = { fps_frames: Number($("gvFps").value), escala: Number($("gvEscala").value) };
+  const btn = $("btnGravar");
+  if (btn.disabled) return;
+  btn.disabled = true;  // evita clique duplo enquanto o pedido está em andamento
+  const corpo = { acao: gravando ? "parar" : "iniciar",
+                  fps_frames: Number($("gvFps").value), escala: Number($("gvEscala").value) };
   try {
     const j = await (await fetch("/api/gravacao/alternar", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) })).json();
+    if (j.ok) gravando = corpo.acao === "iniciar";
     $("gvNota").textContent = j.ok ? (typeof j.info === "string" ? `gravando em ${j.info}` :
       `gravação salva em ${j.info.pasta}`) : `erro: ${j.erro}`;
   } catch (e) {
     $("gvNota").textContent = "erro ao alternar a gravação";
+  } finally {
+    setTimeout(() => { btn.disabled = false; }, 600);
   }
 });
 

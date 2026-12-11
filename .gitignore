@@ -20,3 +20,7 @@ venv/
 
 # Credenciais e configurações locais
 .env
+
+# gravações de gameplay (GB por hora)
+gravacoes/
+L2Gravacoes/

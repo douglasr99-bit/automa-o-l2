@@ -63,6 +63,9 @@
   #bHp .preenchido, #bAlvo .preenchido { background: #c8352b; }
   #bMp .preenchido { background: #2f6fd1; }
   .nota { color: var(--suave); font-size: 12px; margin-top: 4px; }
+  .grav-status { font-size: 16px; font-weight: 600; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+  .grav-status.ativa { color: var(--erro); }
+  .grav-status.ativa::before { content: "● "; }
   .alvo-nome { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
   .alvo-nome.sem { color: var(--suave); font-weight: 400; }
   .alvo-nome.morto { color: var(--suave); text-decoration: line-through; }
@@ -112,6 +115,21 @@
   </section>
 
   <div class="lateral">
+    <section class="caixa">
+      <h2>Gravação de gameplay</h2>
+      <div class="grav-status" id="gvStatus">parada</div>
+      <div class="nota" id="gvEntrada">—</div>
+      <div class="controles">
+        <label>Frames <select id="gvFps"><option value="0">sem frames</option><option value="1">1/s</option>
+          <option value="2" selected>2/s</option><option value="5">5/s</option></select></label>
+        <label>Escala <select id="gvEscala"><option value="0.5" selected>50%</option>
+          <option value="1">100%</option></select></label>
+        <button id="btnGravar" type="button">Iniciar gravação</button>
+      </div>
+      <div class="nota" id="gvNota">Atalho no jogo: tecla <b>Pause</b> liga/desliga. Grava só F1-F12, Esc,
+        Shift/Ctrl/Alt e cliques, e só com o jogo em foco.</div>
+    </section>
+
     <section class="caixa">
       <h2>Personagem (lido da tela)</h2>
       <div class="barra" id="bCp"><span class="nome">CP</span>
@@ -348,6 +366,48 @@ $("btnZerarXp").addEventListener("click", async () => {
   await fetch("/api/xp/zerar", { method: "POST" });
 });
 
+// ---- Gravação ----
+function duracao(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = Math.floor(s % 60);
+  return [h, m, ss].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+function atualizarGravacao(g, e) {
+  if (!g) return;
+  const st = $("gvStatus");
+  st.classList.toggle("ativa", g.ativo);
+  if (g.ativo) {
+    st.textContent = `gravando ${duracao(g.duracao_s)} · ${g.frames} frames · ${g.eventos} eventos · ` +
+      `${fmt(g.mb, 1)} MB` + (g.mb_por_min ? ` (${fmt(g.mb_por_min, 1)} MB/min)` : "") +
+      (g.descartados ? ` · ${g.descartados} frames perdidos` : "");
+    st.title = g.pasta;
+  } else {
+    const u = g.ultimo;
+    st.textContent = u ? `parada · última: ${duracao(u.duracao_s)}, ${u.frames} frames, ${u.eventos} eventos, ${fmt(u.mb, 1)} MB`
+      : "parada";
+    st.title = u ? u.pasta : "";
+  }
+  $("btnGravar").textContent = g.ativo ? "Parar gravação" : "Iniciar gravação";
+  $("gvFps").disabled = $("gvEscala").disabled = g.ativo;
+  let ent = e ? (e.foco ? `jogo em foco · mouse ${e.mouse ? e.mouse.join(", ") : "—"} · teclas: ${e.teclas.join(" ") || "—"}`
+    : "jogo fora de foco: nada é gravado da entrada") : "leitura de entrada indisponível";
+  ent += ` · pasta: ${g.pasta || g.pasta_base}`;
+  if (g.aviso_onedrive) ent += " · ATENÇÃO: pasta no OneDrive (use --gravacoes C:\\L2Gravacoes)";
+  $("gvEntrada").textContent = ent;
+}
+
+$("btnGravar").addEventListener("click", async () => {
+  const corpo = { fps_frames: Number($("gvFps").value), escala: Number($("gvEscala").value) };
+  try {
+    const j = await (await fetch("/api/gravacao/alternar", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) })).json();
+    $("gvNota").textContent = j.ok ? (typeof j.info === "string" ? `gravando em ${j.info}` :
+      `gravação salva em ${j.info.pasta}`) : `erro: ${j.erro}`;
+  } catch (e) {
+    $("gvNota").textContent = "erro ao alternar a gravação";
+  }
+});
+
 // ---- Alvo ----
 function atualizarAlvo(a, tempoMs) {
   const el = $("alNome"), barra = $("bAlvo");
@@ -486,6 +546,7 @@ fonte.onmessage = (ev) => {
   atualizarXp(d.xp, d.tempo_xp_ms);
   atualizarBuffs(d.buffs, d.tempo_buffs_ms);
   atualizarAlvo(d.alvo, d.tempo_alvo_ms);
+  atualizarGravacao(d.gravacao, d.entrada);
 };
 </script>
 </body>

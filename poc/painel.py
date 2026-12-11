@@ -14,6 +14,9 @@ Modos de captura:
 
 Arquitetura:
     thread de captura  ->  Estado (só o último valor, com Lock)  <-  servidor web
+    thread de leitura (10/s): lê barras, números, XP, buffs e alvo do último frame,
+        atualiza os rastreadores e entrega ao gravador (se estiver gravando)
+    thread de entrada (~125/s): teclas/mouse do jogador, para o gravador (só leitura)
     - a captura nunca espera pela web; a web só lê o último frame e as métricas
     - /eventos : métricas por SSE (~5x por segundo)
     - /preview : vídeo MJPEG do último frame (JPEG só para visualizar; dataset é PNG)
@@ -40,6 +43,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 import alvo
+import gravador
 from barras import carregar_rois, desenhar_rois, ler_barras
 from buffs import (RastreadorBuffs, carregar_biblioteca, coletar_novos, desenhar_buffs,
                    ler_buffs)
@@ -72,11 +76,14 @@ class Estado:
         self.modo = ""
         self.fps_alvo = 0.0
         self.inicio = time.perf_counter()
+        self.hwnd = None
+        self.jogo = {}  # última leitura do estado do jogo (thread de leitura)
 
-    def publicar(self, frame, latencia_ms, regiao, titulo, foco, aviso=None):
+    def publicar(self, frame, latencia_ms, regiao, titulo, foco, aviso=None, hwnd=None):
         agora = time.perf_counter()
         with self.lock:
             self.frame = frame
+            self.hwnd = hwnd
             self.seq += 1
             self.latencias.append(latencia_ms)
             self.instantes.append(agora)
@@ -91,6 +98,10 @@ class Estado:
     def ultimo_frame(self):
         with self.lock:
             return self.seq, self.frame
+
+    def publicar_jogo(self, jogo):
+        with self.lock:
+            self.jogo = jogo
 
     def metricas(self):
         with self.lock:
@@ -124,42 +135,88 @@ class Estado:
         else:
             dados["latencia"], dados["serie"] = None, []
 
-        # Leitura das barras no último frame (~0,1 ms): feita aqui, sob demanda, para não
-        # pesar no loop de captura. No agente, ela vai para o loop de decisão.
-        _, frame = self.ultimo_frame()
-        if frame is not None and ROIS is not None:
-            t0 = time.perf_counter()
-            dados["barras"] = ler_barras(frame, ROIS)
-            dados["tempo_barras_ms"] = round((time.perf_counter() - t0) * 1000, 3)
-            t0 = time.perf_counter()
-            dados["numeros"] = ler_numeros(frame, ROIS, TEMPLATES, dados["barras"])
-            dados["tempo_numeros_ms"] = round((time.perf_counter() - t0) * 1000, 3)
-            t0 = time.perf_counter()
-            leitura_xp = ler_xp(frame, ROIS, TEMPLATES_XP)
-            dados["tempo_xp_ms"] = round((time.perf_counter() - t0) * 1000, 3)
-            RASTREADOR_XP.atualizar(agora, leitura_xp)
-            dados["xp"] = {"leitura": leitura_xp, **RASTREADOR_XP.resumo(agora)}
-            t0 = time.perf_counter()
-            leitura_buffs = ler_buffs(frame, ROIS, BIBLIOTECA_BUFFS)
-            dados["tempo_buffs_ms"] = round((time.perf_counter() - t0) * 1000, 3)
-            RASTREADOR_BUFFS.atualizar(agora, leitura_buffs)
-            dados["buffs"] = {"slots": len(leitura_buffs["icones"]),
-                              "desconhecidos": leitura_buffs["desconhecidos"],
-                              "biblioteca": len(BIBLIOTECA_BUFFS),
-                              "ativos": RASTREADOR_BUFFS.ativos(agora)}
-            t0 = time.perf_counter()
-            leitura_alvo = alvo.ler_alvo(frame, ROIS, BIBLIOTECA_ALVO)
-            dados["tempo_alvo_ms"] = round((time.perf_counter() - t0) * 1000, 3)
-            RASTREADOR_ALVO.atualizar(agora, leitura_alvo)
-            dados["alvo"] = {"leitura": {k: v for k, v in leitura_alvo.items() if k != "x_fim"},
-                             "nomes_salvos": len(BIBLIOTECA_ALVO["nomes"]),
-                             **RASTREADOR_ALVO.resumo(agora)}
-        else:
-            dados["barras"] = dados["numeros"] = dados["xp"] = dados["buffs"] = dados["alvo"] = None
-            dados["tempo_alvo_ms"] = None
-            dados["tempo_barras_ms"] = dados["tempo_numeros_ms"] = dados["tempo_xp_ms"] = None
-            dados["tempo_buffs_ms"] = None
+        with self.lock:
+            jogo = self.jogo
+        for chave in ("barras", "numeros", "xp", "buffs", "alvo", "tempo_barras_ms", "tempo_numeros_ms",
+                      "tempo_xp_ms", "tempo_buffs_ms", "tempo_alvo_ms", "tempo_leitura_ms"):
+            dados[chave] = jogo.get(chave)
+        dados["gravacao"] = GRAVADOR.status()
+        dados["entrada"] = dict(zip(("foco", "mouse", "teclas"), ENTRADA.snapshot())) if ENTRADA else None
         return dados
+
+
+def ler_jogo(frame, agora):
+    """Todas as leituras do frame + atualização dos rastreadores (só na thread de leitura)."""
+    dados = {}
+    t_inicio = t0 = time.perf_counter()
+    dados["barras"] = ler_barras(frame, ROIS)
+    dados["tempo_barras_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+    t0 = time.perf_counter()
+    dados["numeros"] = ler_numeros(frame, ROIS, TEMPLATES, dados["barras"])
+    dados["tempo_numeros_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+    t0 = time.perf_counter()
+    leitura_xp = ler_xp(frame, ROIS, TEMPLATES_XP)
+    dados["tempo_xp_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+    RASTREADOR_XP.atualizar(agora, leitura_xp)
+    dados["xp"] = {"leitura": leitura_xp, **RASTREADOR_XP.resumo(agora)}
+    t0 = time.perf_counter()
+    leitura_buffs = ler_buffs(frame, ROIS, BIBLIOTECA_BUFFS)
+    dados["tempo_buffs_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+    RASTREADOR_BUFFS.atualizar(agora, leitura_buffs)
+    dados["buffs"] = {"slots": len(leitura_buffs["icones"]),
+                      "desconhecidos": leitura_buffs["desconhecidos"],
+                      "biblioteca": len(BIBLIOTECA_BUFFS),
+                      "ativos": RASTREADOR_BUFFS.ativos(agora)}
+    t0 = time.perf_counter()
+    leitura_alvo = alvo.ler_alvo(frame, ROIS, BIBLIOTECA_ALVO)
+    dados["tempo_alvo_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+    RASTREADOR_ALVO.atualizar(agora, leitura_alvo)
+    dados["alvo"] = {"leitura": {k: v for k, v in leitura_alvo.items() if k != "x_fim"},
+                     "nomes_salvos": len(BIBLIOTECA_ALVO["nomes"]),
+                     **RASTREADOR_ALVO.resumo(agora)}
+    dados["tempo_leitura_ms"] = round((time.perf_counter() - t_inicio) * 1000, 3)
+    return dados
+
+
+def loop_leitura(hz=10):
+    """Lê o estado do jogo a cada novo frame (até `hz` vezes/s) e alimenta o gravador.
+
+    Antes a leitura era feita a cada envio de métricas: com duas abas abertas os
+    rastreadores (XP, kills) eram atualizados em dobro. Agora há um único leitor.
+    """
+    periodo = 1.0 / hz
+    proximo = time.perf_counter()
+    ultimo_seq = None
+    while not parar.is_set():
+        seq, frame = estado.ultimo_frame()
+        if frame is not None and seq != ultimo_seq:  # frame repetido não é lido de novo
+            ultimo_seq = seq
+            agora = time.perf_counter()
+            try:
+                jogo = ler_jogo(frame, agora)
+                estado.publicar_jogo(jogo)
+                GRAVADOR.registrar(agora, seq, frame, jogo)
+            except Exception as erro:
+                print("leitura:", repr(erro))
+        proximo += periodo
+        espera = proximo - time.perf_counter()
+        if espera > 0:
+            time.sleep(espera)
+        else:
+            proximo = time.perf_counter()  # atrasou: não tenta compensar em rajada
+
+
+def alternar_gravacao(fps_frames=None, escala=None):
+    """Liga/desliga a gravação (botão do painel ou tecla Pause). Devolve (ok, info)."""
+    if GRAVADOR.ativo:
+        return True, GRAVADOR.parar()
+    with estado.lock:
+        hwnd, frame = estado.hwnd, estado.frame
+    if hwnd is None or frame is None:
+        return False, "janela do jogo não encontrada"
+    pasta = GRAVADOR.iniciar(hwnd=hwnd, tamanho=[frame.shape[1], frame.shape[0]], rois=ROIS,
+                             fps_frames=fps_frames, escala=escala, teclas=list(TECLAS))
+    return True, str(pasta)
 
 
 ROIS = carregar_rois()  # rois.json: coordenadas relativas à área cliente
@@ -170,6 +227,9 @@ BIBLIOTECA_BUFFS = carregar_biblioteca()  # templates/buffs/*.png (nomeados por 
 RASTREADOR_BUFFS = RastreadorBuffs(tolerancia_s=2.0)  # tolera o piscar do ícone
 BIBLIOTECA_ALVO = alvo.carregar_biblioteca()  # templates/alvo: moldura + nomes de mobs
 RASTREADOR_ALVO = alvo.RastreadorAlvo()  # estado estável do alvo + kills
+GRAVADOR = gravador.Gravador()  # pasta definida em main (--gravacoes)
+ENTRADA = None  # gravador.MonitorEntrada, criado em main
+TECLAS = dict(gravador.TECLAS_PADRAO)
 estado = Estado()
 parar = threading.Event()
 
@@ -219,7 +279,7 @@ def loop_captura_tela(fps_alvo):
 
             # Sem foco, outra janela pode estar POR CIMA do jogo e sair no frame.
             foco = win32gui.GetForegroundWindow() == hwnd
-            estado.publicar(frame, latencia_ms, regiao, titulo, foco)
+            estado.publicar(frame, latencia_ms, regiao, titulo, foco, hwnd=hwnd)
 
             if periodo:
                 resto = periodo - (time.perf_counter() - inicio_ciclo)
@@ -327,7 +387,7 @@ def loop_captura_janela(fps_alvo):
                     aviso = ("frames pretos: o jogo pode estar bloqueando a captura de janela; "
                              "use --captura tela")
                 estado.publicar(img, latencia_ms, regiao, win32gui.GetWindowText(hwnd),
-                                win32gui.GetForegroundWindow() == hwnd, aviso)
+                                win32gui.GetForegroundWindow() == hwnd, aviso, hwnd=hwnd)
             except Exception as e:  # exceção aqui derrubaria a sessão de captura
                 estado.falhar(f"falha no frame: {e}")
 
@@ -470,6 +530,16 @@ def zerar_kills():
     return {"ok": True}
 
 
+@app.post("/api/gravacao/alternar")
+async def gravacao_alternar(request: Request):
+    """Inicia (com {"fps_frames", "escala"}) ou para a gravação de gameplay."""
+    corpo = await request.json() if await request.body() else {}
+    ok, info = await asyncio.to_thread(alternar_gravacao, corpo.get("fps_frames"), corpo.get("escala"))
+    if not ok:
+        return JSONResponse({"ok": False, "erro": info}, status_code=409)
+    return {"ok": True, "info": info, "status": GRAVADOR.status()}
+
+
 @app.post("/api/xp/zerar")
 def zerar_xp():
     """Recomeça a medição de XP/hora (ex.: ao trocar de mapa ou de estratégia)."""
@@ -493,6 +563,10 @@ def main():
                         help="janela = WGC (funciona coberta); tela = mss (precisa estar visível)")
     parser.add_argument("--fps", type=float, default=30.0, help="limite de FPS da captura (0 = sem limite)")
     parser.add_argument("--porta", type=int, default=8000)
+    parser.add_argument("--gravacoes", default=str(gravador.PASTA_PADRAO),
+                        help="pasta das gravações de gameplay (evite o OneDrive: são GB por hora)")
+    parser.add_argument("--numeros", action="store_true",
+                        help="grava também as teclas 1-0 (cuidado: aparecem em senha e chat)")
     args = parser.parse_args()
 
     tornar_dpi_aware()  # antes de ler qualquer coordenada
@@ -504,14 +578,26 @@ def main():
         except ImportError:
             raise SystemExit("Modo janela precisa do pacote: python -m pip install windows-capture\n"
                              "(ou rode com --captura tela)")
-    alvo = loop_captura_janela if args.captura == "janela" else loop_captura_tela
-    threading.Thread(target=alvo, args=(args.fps,), daemon=True, name="captura").start()
+    loop = loop_captura_janela if args.captura == "janela" else loop_captura_tela
+    threading.Thread(target=loop, args=(args.fps,), daemon=True, name="captura").start()
+    threading.Thread(target=loop_leitura, daemon=True, name="leitura").start()
+
+    global ENTRADA
+    GRAVADOR.pasta_base = Path(args.gravacoes)
+    if args.numeros:
+        TECLAS.update(gravador.TECLAS_NUMEROS)
+    ENTRADA = gravador.MonitorEntrada(lambda: estado.hwnd, GRAVADOR.evento,
+                                      lambda: print("gravação:", alternar_gravacao()[1]), TECLAS)
+    GRAVADOR.entrada = ENTRADA
+    ENTRADA.start()
 
     print(f"Painel em http://127.0.0.1:{args.porta}  |  captura: {args.captura}  (Ctrl+C para sair)")
     try:
         uvicorn.run(app, host="127.0.0.1", port=args.porta, log_level="warning")
     finally:
         parar.set()
+        if GRAVADOR.ativo:
+            print("gravação encerrada:", GRAVADOR.parar())
 
 
 if __name__ == "__main__":

@@ -91,17 +91,17 @@
       <div class="metricas">
         <div class="metrica"><div class="rotulo">FPS real</div>
           <span class="valor" id="mFps">—</span><span class="unidade" id="mFpsAlvo"></span></div>
-        <div class="metrica"><div class="rotulo">Latência média</div>
+        <div class="metrica"><div class="rotulo" id="rotuloLat">Latência média</div>
           <span class="valor" id="mMedia">—</span><span class="unidade">ms</span></div>
-        <div class="metrica"><div class="rotulo">Latência p95</div>
+        <div class="metrica"><div class="rotulo">p95</div>
           <span class="valor" id="mP95">—</span><span class="unidade">ms</span></div>
-        <div class="metrica"><div class="rotulo">Latência máx.</div>
+        <div class="metrica"><div class="rotulo">Máximo</div>
           <span class="valor" id="mMax">—</span><span class="unidade">ms</span></div>
       </div>
     </section>
 
     <section class="caixa">
-      <h2>Latência por captura (últimas 300)</h2>
+      <h2 id="tituloGrafico">Latência por captura (últimas 300)</h2>
       <canvas id="grafico"></canvas>
       <div class="legenda">
         <span><i style="background:var(--linha)"></i>latência</span>
@@ -113,6 +113,7 @@
     <section class="caixa">
       <h2>Detalhes</h2>
       <dl>
+        <dt>Modo de captura</dt><dd id="dModo">—</dd>
         <dt>Frames</dt><dd id="dFrames">—</dd>
         <dt>Idade do frame</dt><dd id="dIdade">—</dd>
         <dt>Região</dt><dd id="dRegiao">—</dd>
@@ -213,13 +214,22 @@ fonte.onmessage = (ev) => {
   $("dRegiao").textContent = d.regiao
     ? `${d.regiao.width}×${d.regiao.height} em (${d.regiao.left}, ${d.regiao.top})` : "—";
   $("dFoco").textContent = d.foco ? "sim" : "não";
+  const porJanela = d.modo === "janela";
+  $("dModo").textContent = porJanela ? "janela (Windows Graphics Capture)" : "tela (mss)";
+  $("rotuloLat").textContent = porJanela ? "Cópia+recorte (média)" : "Latência média";
+  $("tituloGrafico").textContent = porJanela
+    ? "Cópia+recorte por frame (últimos 300)" : "Latência por captura (últimas 300)";
   $("dUptime").textContent = `${fmt(d.uptime_s, 0)} s`;
 
   const alerta = $("alerta");
   if (d.erro) {
     definirStatus(d.erro, "erro");
     alerta.style.display = "none";
-  } else if (!d.foco) {
+  } else if (d.aviso) {
+    definirStatus("capturando · com aviso", "aviso");
+    alerta.textContent = d.aviso;
+    alerta.style.display = "block";
+  } else if (!d.foco && !porJanela) {
     definirStatus("capturando · jogo sem foco", "aviso");
     alerta.textContent = "O jogo não está em foco: se outra janela estiver por cima, ela aparece na captura.";
     alerta.style.display = "block";

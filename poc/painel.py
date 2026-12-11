@@ -2,8 +2,15 @@
 
 Uso (na pasta poc, com o .venv ativo e o jogo aberto):
     python painel.py                    # abre em http://127.0.0.1:8000
-    python painel.py --fps 60           # limite do loop de captura (0 = sem limite)
+    python painel.py --captura tela     # captura pela tela (mss): o jogo precisa estar visível
+    python painel.py --fps 60           # limite de FPS da captura (0 = sem limite)
     python painel.py --porta 8001
+
+Modos de captura:
+    janela (padrão): Windows Graphics Capture (pacote windows-capture). Captura a
+        janela do jogo mesmo COBERTA por outras janelas. Não funciona com a janela
+        minimizada (o Windows para de desenhar o jogo).
+    tela: mss. Fotografa a região da tela; o que estiver por cima do jogo sai na imagem.
 
 Arquitetura:
     thread de captura  ->  Estado (só o último valor, com Lock)  <-  servidor web
@@ -18,9 +25,11 @@ ficar acessível pela rede.
 import argparse
 import asyncio
 import collections
+import ctypes
 import json
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 import cv2
@@ -36,6 +45,7 @@ from janela import (MSS, PASTA_PRINTS, eh_janela_principal, listar_janelas_proce
 PASTA_WEB = Path(__file__).resolve().parent / "web"
 AMOSTRAS = 300  # tamanho da janela deslizante das estatísticas e do gráfico
 INTERVALO_EVENTOS = 0.2  # s entre envios de métricas (SSE)
+LIMIAR_PRETO = 10  # frame com todos os pixels abaixo disso = provavelmente captura bloqueada
 
 
 # --- Estado compartilhado --------------------------------------------------------
@@ -52,10 +62,12 @@ class Estado:
         self.titulo = ""
         self.foco = False
         self.erro = "iniciando"
+        self.aviso = None  # problema que não impede a captura (ex.: frames pretos)
+        self.modo = ""
         self.fps_alvo = 0.0
         self.inicio = time.perf_counter()
 
-    def publicar(self, frame, latencia_ms, regiao, titulo, foco):
+    def publicar(self, frame, latencia_ms, regiao, titulo, foco, aviso=None):
         agora = time.perf_counter()
         with self.lock:
             self.frame = frame
@@ -63,6 +75,7 @@ class Estado:
             self.latencias.append(latencia_ms)
             self.instantes.append(agora)
             self.regiao, self.titulo, self.foco, self.erro = regiao, titulo, foco, None
+            self.aviso = aviso
 
     def falhar(self, mensagem):
         with self.lock:
@@ -83,6 +96,8 @@ class Estado:
                 "titulo": self.titulo,
                 "foco": self.foco,
                 "erro": self.erro,
+                "aviso": self.aviso,
+                "modo": self.modo,
                 "fps_alvo": self.fps_alvo,
             }
         agora = time.perf_counter()
@@ -115,7 +130,8 @@ def procurar_janela():
     return janelas[0]["hwnd"] if janelas else None
 
 
-def loop_captura(fps_alvo):
+def loop_captura_tela(fps_alvo):
+    """Modo tela (mss): latência = tempo da cópia da região da tela."""
     periodo = 1.0 / fps_alvo if fps_alvo > 0 else 0.0
     hwnd = None
     # O MSS é criado AQUI, dentro da thread que o usa: o mss não é thread-safe.
@@ -159,6 +175,106 @@ def loop_captura(fps_alvo):
                 resto = periodo - (time.perf_counter() - inicio_ciclo)
                 if resto > 0:
                     parar.wait(resto)
+
+
+def offset_cliente(hwnd):
+    """Posição (x, y) da área cliente DENTRO do frame do WGC.
+
+    O WGC entrega a janela visível inteira (barra de título e borda incluídas), cujo
+    retângulo é o DWMWA_EXTENDED_FRAME_BOUNDS. GetWindowRect não serve: no Windows 10/11
+    ele inclui bordas invisíveis de redimensionamento.
+    """
+    rect = wintypes.RECT()
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    falhou = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+        wintypes.HWND(hwnd), DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect))
+    if falhou:
+        rect.left, rect.top, _, _ = win32gui.GetWindowRect(hwnd)
+    x, y = win32gui.ClientToScreen(hwnd, (0, 0))
+    return x - rect.left, y - rect.top
+
+
+def criar_captura_janela(hwnd, fps_alvo, sem_borda):
+    from windows_capture import WindowsCapture  # só exigido no modo janela
+
+    return WindowsCapture(
+        cursor_capture=False,
+        draw_border=False if sem_borda else None,  # sem a borda amarela (Windows 11)
+        minimum_update_interval=int(1000 / fps_alvo) if fps_alvo > 0 else None,
+        window_hwnd=hwnd,  # pelo HWND: o título muda depois do login
+    )
+
+
+def loop_captura_janela(fps_alvo):
+    """Modo janela (WGC): o Windows ENTREGA cada frame novo por callback.
+
+    Latência aqui = tempo para copiar e recortar o frame entregue (não há "tirar print").
+    O FPS mostra quantos frames o Windows entregou, o que revela se o jogo reduz o FPS
+    quando perde o foco.
+    """
+    sem_borda = True
+    while not parar.is_set():
+        hwnd = procurar_janela()
+        if hwnd is None:
+            estado.falhar("janela do jogo não encontrada")
+            parar.wait(1.0)
+            continue
+
+        encerrada = threading.Event()
+
+        def on_frame_arrived(frame, controle):
+            if parar.is_set():
+                controle.stop()
+                return
+            try:
+                t0 = time.perf_counter()
+                regiao = regiao_cliente(hwnd)
+                ox, oy = offset_cliente(hwnd)
+                w, h = regiao["width"], regiao["height"]
+                # .copy(): o buffer do frame só é válido durante este callback
+                img = frame.frame_buffer[oy:oy + h, ox:ox + w, :3].copy()
+                latencia_ms = (time.perf_counter() - t0) * 1000.0
+                if img.shape[:2] != (h, w):
+                    estado.falhar(f"recorte fora do frame ({frame.width}x{frame.height}, "
+                                  f"offset {ox},{oy})")
+                    return
+                aviso = None
+                if int(img.max()) < LIMIAR_PRETO:
+                    aviso = ("frames pretos: o jogo pode estar bloqueando a captura de janela; "
+                             "use --captura tela")
+                estado.publicar(img, latencia_ms, regiao, win32gui.GetWindowText(hwnd),
+                                win32gui.GetForegroundWindow() == hwnd, aviso)
+            except Exception as e:  # exceção aqui derrubaria a sessão de captura
+                estado.falhar(f"falha no frame: {e}")
+
+        def on_closed():
+            encerrada.set()
+
+        try:
+            cap = criar_captura_janela(hwnd, fps_alvo, sem_borda)
+            cap.frame_handler, cap.closed_handler = on_frame_arrived, on_closed
+            controle = cap.start_free_threaded()
+        except Exception as e:
+            if sem_borda:  # Windows 10 não permite tirar a borda: tenta de novo com ela
+                sem_borda = False
+                continue
+            estado.falhar(f"não consegui iniciar a captura de janela: {e}")
+            parar.wait(2.0)
+            continue
+
+        # Supervisiona a sessão: janela fechada ou minimizada.
+        while not (parar.is_set() or encerrada.is_set() or controle.is_finished()):
+            if not win32gui.IsWindow(hwnd):
+                break
+            if win32gui.IsIconic(hwnd):
+                estado.falhar("janela minimizada: o Windows não desenha o jogo")
+            parar.wait(0.5)
+        try:
+            controle.stop()
+        except Exception:
+            pass
+        if not parar.is_set():
+            parar.wait(1.0)
 
 
 # --- Servidor web ----------------------------------------------------------------
@@ -223,15 +339,25 @@ async def salvar_print():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--fps", type=float, default=30.0, help="limite do loop de captura (0 = sem limite)")
+    parser.add_argument("--captura", choices=["janela", "tela"], default="janela",
+                        help="janela = WGC (funciona coberta); tela = mss (precisa estar visível)")
+    parser.add_argument("--fps", type=float, default=30.0, help="limite de FPS da captura (0 = sem limite)")
     parser.add_argument("--porta", type=int, default=8000)
     args = parser.parse_args()
 
     tornar_dpi_aware()  # antes de ler qualquer coordenada
     estado.fps_alvo = args.fps
-    threading.Thread(target=loop_captura, args=(args.fps,), daemon=True, name="captura").start()
+    estado.modo = args.captura
+    if args.captura == "janela":
+        try:
+            import windows_capture  # noqa: F401  (falha cedo, com mensagem clara)
+        except ImportError:
+            raise SystemExit("Modo janela precisa do pacote: python -m pip install windows-capture\n"
+                             "(ou rode com --captura tela)")
+    alvo = loop_captura_janela if args.captura == "janela" else loop_captura_tela
+    threading.Thread(target=alvo, args=(args.fps,), daemon=True, name="captura").start()
 
-    print(f"Painel em http://127.0.0.1:{args.porta}  (Ctrl+C para sair)")
+    print(f"Painel em http://127.0.0.1:{args.porta}  |  captura: {args.captura}  (Ctrl+C para sair)")
     try:
         uvicorn.run(app, host="127.0.0.1", port=args.porta, log_level="warning")
     finally:

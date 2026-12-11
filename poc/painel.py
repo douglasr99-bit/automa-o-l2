@@ -140,6 +140,8 @@ class Estado:
         for chave in ("barras", "numeros", "xp", "buffs", "alvo", "tempo_barras_ms", "tempo_numeros_ms",
                       "tempo_xp_ms", "tempo_buffs_ms", "tempo_alvo_ms", "tempo_leitura_ms"):
             dados[chave] = jogo.get(chave)
+        if jogo.get("aviso_tamanho") and not dados["aviso"]:
+            dados["aviso"] = jogo["aviso_tamanho"]
         dados["gravacao"] = GRAVADOR.status()
         dados["entrada"] = dict(zip(("foco", "mouse", "teclas"), ENTRADA.snapshot())) if ENTRADA else None
         return dados
@@ -148,6 +150,11 @@ class Estado:
 def ler_jogo(frame, agora):
     """Todas as leituras do frame + atualização dos rastreadores (só na thread de leitura)."""
     dados = {}
+    esperado = ROIS.get("tamanho_cliente")
+    if esperado and [frame.shape[1], frame.shape[0]] != list(esperado):
+        dados["aviso_tamanho"] = (f"janela do jogo com {frame.shape[1]}x{frame.shape[0]}, mas as ROIs são "
+                                  f"para {esperado[0]}x{esperado[1]}: XP e alvo não serão lidos certo. "
+                                  "Volte a janela ao tamanho original.")
     t_inicio = t0 = time.perf_counter()
     dados["barras"] = ler_barras(frame, ROIS)
     dados["tempo_barras_ms"] = round((time.perf_counter() - t0) * 1000, 3)

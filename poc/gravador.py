@@ -298,6 +298,9 @@ def cmd_resumo(args):
     faltando = [f for f in frames if not (pasta / f).exists()]
     dur = estados[-1]["t"] if estados else 0
     print(f"Sessão {pasta.name}: {meta['inicio']} -> {meta.get('fim', '(não finalizada)')}")
+    tam, esperado = meta.get("tamanho_cliente"), (meta.get("rois") or {}).get("tamanho_cliente")
+    print(f"  janela {tam[0]}x{tam[1]}" + ("" if not esperado or list(tam) == list(esperado) else
+          f"  <-- ATENÇÃO: as ROIs são para {esperado[0]}x{esperado[1]}; XP e alvo ficam errados"))
     print(f"  duração {dur / 60:.1f} min · {len(estados)} linhas de estado "
           f"({len(estados) / dur if dur else 0:.1f}/s) · {len(frames)} frames "
           f"({len(faltando)} faltando) · {len(eventos)} eventos")
@@ -309,6 +312,15 @@ def cmd_resumo(args):
         kills = [e["kills"] for e in estados if e["kills"] is not None]
         xp = [e["xp"] for e in estados if e["xp"] is not None]
         print(f"  jogo em foco {foco:.0%} do tempo · com alvo {com_alvo:.0%}")
+        n = len(estados)
+        lidos = {c: sum(1 for e in estados if e.get(c) is not None) / n for c in ("cp", "hp", "mp", "xp")}
+        lidos["buffs"] = sum(1 for e in estados if e.get("buffs")) / n
+        lidos["alvo calibrado"] = sum(1 for e in estados if e["alvo"] and e["alvo"]["presente"] is not None) / n
+        print("  leituras válidas:", " · ".join(f"{c} {v:.0%}" for c, v in lidos.items()))
+        nomes = collections.Counter(e["alvo"]["nome"] or "?" for e in estados
+                                    if e["alvo"] and e["alvo"]["presente"])
+        if nomes:
+            print("  alvos:", ", ".join(f"{k} {v / n:.0%}" for k, v in nomes.most_common()))
         if kills:
             print(f"  kills na sessão: {kills[-1] - kills[0]}")
         if len(xp) > 1:

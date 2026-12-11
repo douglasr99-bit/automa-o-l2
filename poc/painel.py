@@ -242,7 +242,7 @@ def loop_captura_janela(fps_alvo):
             continue
 
         encerrada = threading.Event()
-        ultimo_frame = [0.0]
+        proximo = [0.0]  # instante (perf_counter) a partir do qual o próximo frame é aceito
 
         def on_frame_arrived(frame, controle):
             if parar.is_set():
@@ -250,10 +250,16 @@ def loop_captura_janela(fps_alvo):
                 return
             # Sem o limite do Windows, o limite de FPS é feito aqui: descarta o frame
             # ANTES de copiar, então frames descartados quase não custam nada.
-            agora = time.perf_counter()
-            if periodo and not recursos["intervalo"] and agora - ultimo_frame[0] < periodo:
-                return
-            ultimo_frame[0] = agora
+            # Agenda fixa (próximo += período), e não "tempo desde o último aceito": com
+            # frames chegando a ~60 FPS com variação, a regra antiga descartava frames que
+            # chegavam 0,1 ms antes e o FPS real caía para ~24 com limite 30.
+            if periodo and not recursos["intervalo"]:
+                agora = time.perf_counter()
+                if agora < proximo[0]:
+                    return
+                proximo[0] += periodo
+                if proximo[0] < agora:  # atrasou (ou 1º frame): reancora, sem rajada
+                    proximo[0] = agora + periodo
             try:
                 t0 = time.perf_counter()
                 regiao = regiao_cliente(hwnd)

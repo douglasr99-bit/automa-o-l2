@@ -11,5 +11,5 @@
   "xp": {"x0": 600, "x1": 780, "y_texto": [684, 691], "limiar_branco": 150, "largura_celula": 5, "dist_max": 0.08},
   "buffs": {"x0": 202, "y0": 0, "passo": 26, "colunas": 12, "linhas": 4,
             "tipos_linha": ["buff", "buff", "musica_danca", "especial"],
-            "v_borda_min": 92, "dist_max": 0.04, "canto_contador": 9}
+            "v_borda_min": 92, "detalhe_min": 25, "dist_max": 0.04, "canto_contador": 9}
 }

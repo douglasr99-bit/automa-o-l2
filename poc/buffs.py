@@ -5,8 +5,14 @@ A grade é fixa: 12 colunas x 4 linhas, 26 px entre ícones (rois.json["buffs"])
 A ORDEM muda (um buff novo empurra os outros), então cada slot é identificado
 comparando o ícone com uma biblioteca de ícones rotulados, nunca pela posição.
 
-1. Slot ocupado: a borda do ícone (moldura) é clara (V >= v_borda_min); o chão atrás
-   da grade, nos prints, é mais escuro.
+1. Slot ocupado, em ordem de confiança:
+   a) o ícone bate com a biblioteca (dist <= dist_max) -> ícone conhecido;
+   b) senão, ícone desconhecido só se a moldura for clara (V >= v_borda_min) E o interior
+      tiver detalhe (|Laplaciano| médio >= detalhe_min). Ícones reais: >= ~48; céu
+      liso ou com nuvem: ~1-3. Só a moldura clara não basta: céu claro passa nela.
+   c) contiguidade: os buffs enchem a linha da esquerda para a direita. A leitura da
+      linha para depois de 2 slots vazios seguidos (1 vazio é tolerado: ícone piscando),
+      e a 2ª linha de buffs só é lida se a 1ª estiver cheia.
 2. Identificação: diferença média de cor (22x22 px) contra cada ícone da biblioteca,
    ignorando o canto superior direito, onde aparece o contador (ex.: "4").
    Mesmo ícone: <= ~0,02; ícones diferentes: >= ~0,06. Limite: dist_max = 0,04.
@@ -59,23 +65,47 @@ def carregar_biblioteca(pasta=PASTA_TEMPLATES):
     return biblioteca
 
 
-def slots_ocupados(img, cfg):
-    """[(linha, coluna, ícone uint8 22x22x3)] dos slots com moldura de ícone."""
-    hsv = cv2.cvtColor(np.ascontiguousarray(img[:cfg["y0"] + cfg["linhas"] * cfg["passo"] + 1,
-                                               :cfg["x0"] + cfg["colunas"] * cfg["passo"] + 1]),
-                       cv2.COLOR_BGR2HSV)
+def _parece_icone(hsv, cinza, x, y, cfg):
+    """Moldura clara E interior com detalhe (critério para ícone ainda sem nome)."""
     p = cfg["passo"]
+    borda = np.concatenate([hsv[y + 3:y + p - 3, x], hsv[y, x + 3:x + p - 3]])
+    if np.median(borda[:, 2]) < cfg["v_borda_min"]:
+        return False
+    interior = cinza[y + MARGEM:y + MARGEM + TAM, x + MARGEM:x + MARGEM + TAM]
+    detalhe = float(np.abs(cv2.Laplacian(interior, cv2.CV_32F)).mean())
+    return detalhe >= cfg["detalhe_min"]
+
+
+def slots_ocupados(img, cfg, banco, mascara):
+    """[(linha, coluna, ícone uint8 22x22x3, nome|None, dist)] dos slots com ícone."""
+    p = cfg["passo"]
+    area = np.ascontiguousarray(img[:cfg["y0"] + cfg["linhas"] * p + 1,
+                                    :cfg["x0"] + cfg["colunas"] * p + 1])
+    hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+    cinza = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY).astype(np.float32)
     saida = []
     for lin in range(cfg["linhas"]):
+        # 2ª linha de buffs só existe se a 1ª estiver cheia (o último slot ocupado)
+        if cfg["tipos_linha"][lin] == "buff" and lin > 0 and \
+                not any(s[0] == lin - 1 and s[1] == cfg["colunas"] - 1 for s in saida):
+            continue
+        vazios = 0
         for col in range(cfg["colunas"]):
             x, y = cfg["x0"] + col * p, cfg["y0"] + lin * p
-            if y + p > hsv.shape[0] or x + p > hsv.shape[1]:
-                continue
-            borda = np.concatenate([hsv[y + 3:y + p - 3, x], hsv[y, x + 3:x + p - 3]])
-            if np.median(borda[:, 2]) < cfg["v_borda_min"]:
-                continue  # sem moldura: slot vazio (ou ícone apagado ao piscar)
-            icone = img[y + MARGEM:y + MARGEM + TAM, x + MARGEM:x + MARGEM + TAM]
-            saida.append((lin, col, np.ascontiguousarray(icone)))
+            if y + p > area.shape[0] or x + p > area.shape[1]:
+                break
+            icone = np.ascontiguousarray(img[y + MARGEM:y + MARGEM + TAM, x + MARGEM:x + MARGEM + TAM])
+            nome, d = identificar(icone, banco, mascara)
+            if d <= cfg["dist_max"]:
+                saida.append((lin, col, icone, nome, d))
+                vazios = 0
+            elif _parece_icone(hsv, cinza, x, y, cfg):
+                saida.append((lin, col, icone, None, d))
+                vazios = 0
+            else:
+                vazios += 1
+                if vazios >= 2:  # fim da linha (1 vazio é tolerado: ícone piscando)
+                    break
     return saida
 
 
@@ -105,10 +135,8 @@ def ler_buffs(img, rois=None, biblioteca=None):
     mascara = _mascara(cfg)
     banco = preparar(biblioteca, mascara)
     icones, ativos, desconhecidos = [], [], 0
-    for lin, col, icone in slots_ocupados(img, cfg):
-        nome, d = identificar(icone, banco, mascara)
-        if nome is None or d > cfg["dist_max"]:
-            nome = None
+    for lin, col, _icone, nome, d in slots_ocupados(img, cfg, banco, mascara):
+        if nome is None:
             desconhecidos += 1
         else:
             ativos.append(nome)
@@ -126,10 +154,9 @@ def coletar_novos(img, rois=None, biblioteca=None):
     banco = preparar(biblioteca, mascara)
     ja_salvos = carregar_biblioteca(PASTA_NOVOS) if PASTA_NOVOS.exists() else []
     salvos = []
-    for lin, col, icone in slots_ocupados(img, cfg):
-        _, d = identificar(icone, banco, mascara)
-        if d <= cfg["dist_max"]:
-            continue
+    for lin, col, icone, nome, _d in slots_ocupados(img, cfg, banco, mascara):
+        if nome is not None:
+            continue  # já está na biblioteca
         _, d_novo = identificar(icone, preparar(ja_salvos, mascara), mascara)
         if d_novo <= cfg["dist_max"]:
             continue  # já está em _novos/ esperando nome

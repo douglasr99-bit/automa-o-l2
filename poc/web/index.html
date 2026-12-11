@@ -60,9 +60,14 @@
   .barra .num.erro { color: var(--erro); }
   .barra .num.aviso { color: var(--aviso); }
   #bCp .preenchido { background: #d9a21b; }
-  #bHp .preenchido { background: #c8352b; }
+  #bHp .preenchido, #bAlvo .preenchido { background: #c8352b; }
   #bMp .preenchido { background: #2f6fd1; }
   .nota { color: var(--suave); font-size: 12px; margin-top: 4px; }
+  .alvo-nome { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
+  .alvo-nome.sem { color: var(--suave); font-weight: 400; }
+  .alvo-nome.morto { color: var(--suave); text-decoration: line-through; }
+  #alNovoNome { background: var(--bg); color: var(--texto); border: 1px solid var(--borda);
+                border-radius: 6px; padding: 5px 8px; min-width: 190px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { background: var(--bg); border: 1px solid var(--borda); border-radius: 999px;
           padding: 2px 9px; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -119,6 +124,23 @@
       <div class="nota" id="notaNumeros">—</div>
       <div class="controles"><button id="btnRecarregar" type="button">Recarregar ROIs e templates</button>
         <span id="msgRecarregar"></span></div>
+    </section>
+
+    <section class="caixa">
+      <h2>Alvo</h2>
+      <div class="alvo-nome" id="alNome">—</div>
+      <div class="barra" id="bAlvo"><span class="nome">HP</span>
+        <div class="trilho"><div class="preenchido"></div></div><span class="pct">—</span><span class="num"></span></div>
+      <div class="metricas" style="margin-top:8px">
+        <div class="metrica"><div class="rotulo">Kills</div><div class="valor" id="alKills">0</div></div>
+        <div class="metrica"><div class="rotulo">Kills por hora</div><div class="valor" id="alKillsH">—</div></div>
+      </div>
+      <div class="nota" id="notaAlvo">—</div>
+      <div class="controles">
+        <input id="alNovoNome" type="text" placeholder="nome do mob selecionado" maxlength="40">
+        <button id="btnSalvarAlvo" type="button">Salvar nome do alvo</button>
+        <button id="btnZerarKills" type="button">Zerar kills</button>
+        <span id="msgAlvo"></span></div>
     </section>
 
     <section class="caixa">
@@ -293,7 +315,7 @@ $("btnRecarregar").addEventListener("click", async () => {
     $("msgRecarregar").textContent =
       `barras: ${j.templates} templates` + (j.faltando.length ? ` (faltam ${j.faltando.join(" ")})` : " (completos)") +
       ` · XP: ${j.templates_xp}` + (j.faltando_xp.length ? ` (faltam ${j.faltando_xp.join(" ")})` : " (completos)") +
-      ` · buffs: ${j.buffs} ícones`;
+      ` · buffs: ${j.buffs} ícones · alvos: ${j.alvos} nomes`;
   } catch (e) {
     $("msgRecarregar").textContent = "erro ao recarregar";
   }
@@ -324,6 +346,53 @@ function atualizarXp(xp, tempoMs) {
 
 $("btnZerarXp").addEventListener("click", async () => {
   await fetch("/api/xp/zerar", { method: "POST" });
+});
+
+// ---- Alvo ----
+function atualizarAlvo(a, tempoMs) {
+  const el = $("alNome"), barra = $("bAlvo");
+  if (!a) { $("notaAlvo").textContent = "sem frame"; return; }
+  const l = a.leitura;
+  el.className = "alvo-nome";
+  if (!a.presente) {
+    el.textContent = "sem alvo"; el.classList.add("sem");
+  } else {
+    el.textContent = a.nome || "desconhecido (digite o nome e salve)";
+    if (!a.nome) el.classList.add("sem");
+    if (a.morto) el.classList.add("morto");
+  }
+  const hp = a.presente ? a.hp : null;
+  barra.querySelector(".preenchido").style.width = hp !== null ? `${hp}%` : "0";
+  barra.querySelector(".pct").textContent = hp !== null ? `${fmt(hp)}%` : "—";
+  barra.querySelector(".num").textContent = a.morto ? "morto" : "";
+  $("alKills").textContent = a.kills;
+  $("alKillsH").textContent = a.kills_h === null ? "—" : fmt(a.kills_h, 1);
+  let nota = !l.calibrado ? "sem moldura salva: selecione um mob, digite o nome e salve" :
+    `assinatura ${fmt(l.assinatura, 3)}`;
+  if (l.nome_dist !== null) nota += ` · nome dist ${fmt(l.nome_dist, 3)}`;
+  nota += ` · ${a.nomes_salvos} nomes salvos`;
+  if (a.ultimo_kill_ha_s !== null) nota += ` · último kill há ${a.ultimo_kill_ha_s}s`;
+  if (tempoMs !== null && tempoMs !== undefined) nota += ` · ${fmt(tempoMs, 2)} ms`;
+  $("notaAlvo").textContent = nota;
+}
+
+$("btnSalvarAlvo").addEventListener("click", async () => {
+  const nome = $("alNovoNome").value.trim();
+  if (!nome) { $("msgAlvo").textContent = "digite o nome do mob"; return; }
+  $("msgAlvo").textContent = "salvando…";
+  try {
+    const j = await (await fetch("/api/alvo/salvar", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nome }) })).json();
+    $("msgAlvo").textContent = j.ok ? `salvo: ${j.arquivo} (${j.nomes} nomes)` : `erro: ${j.erro}`;
+    if (j.ok) $("alNovoNome").value = "";
+  } catch (e) {
+    $("msgAlvo").textContent = "erro ao salvar";
+  }
+});
+
+$("btnZerarKills").addEventListener("click", async () => {
+  await fetch("/api/alvo/zerar", { method: "POST" });
+  $("msgAlvo").textContent = "kills zerados";
 });
 
 // ---- Buffs ----
@@ -416,6 +485,7 @@ fonte.onmessage = (ev) => {
   atualizarNumeros(d.numeros, d.tempo_numeros_ms);
   atualizarXp(d.xp, d.tempo_xp_ms);
   atualizarBuffs(d.buffs, d.tempo_buffs_ms);
+  atualizarAlvo(d.alvo, d.tempo_alvo_ms);
 };
 </script>
 </body>

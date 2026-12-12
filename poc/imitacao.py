@@ -236,6 +236,33 @@ def cmd_dataset(args):
     print(f"{total} linhas em {args.csv}")
 
 
+def cmd_inspecionar(args):
+    """Mostra o estado visto pelo agente no instante de cada aperto e o que as regras diriam."""
+    sessoes = montar(args.pastas, args.acoes)
+    for nome, amostras in sessoes.items():
+        apertos = [(f, r) for f, r in amostras if r != NADA]
+        print(f"\nsessão {nome}: {len(apertos)} apertos")
+        print(f"  {'tecla':<6}{'n':>5}{'com alvo':>10}{'morto':>8}{'hp alvo':>9}"
+              f"{'F1 no alvo':>12}{'F2 no alvo':>12}   regras diriam")
+        for tecla in args.acoes:
+            linhas = [f for f, r in apertos if r == tecla]
+            if not linhas:
+                continue
+            media = lambda k: sum(f[k] for f in linhas) / len(linhas)
+            pres = sum(f["alvo_presente"] > 0.5 for f in linhas) / len(linhas)
+            morto = sum(f["alvo_morto"] > 0.5 for f in linhas) / len(linhas)
+            hps = [f["alvo_hp"] for f in linhas if f["alvo_hp"] >= 0]
+            hp = f"{sum(hps) / len(hps):8.1f}" if hps else "       -"
+            regras = Counter(politica_regras(f) for f in linhas).most_common(3)
+            print(f"  {tecla:<6}{len(linhas):>5}{pres:>10.0%}{morto:>8.0%} {hp}"
+                  f"{media('F1_no_alvo'):>12.1f}{media('F2_no_alvo'):>12.1f}   "
+                  + ", ".join(f"{k} {v}" for k, v in regras))
+        print("  primeiras sequências (tecla @ t_alvo s | hp alvo | morto):")
+        seq = [f"{r}@{f['alvo_ha_s']:.1f}|{f['alvo_hp']:.0f}|{int(f['alvo_morto'])}" for f, r in apertos[:args.n]]
+        for i in range(0, len(seq), 8):
+            print("    " + "  ".join(seq[i:i + 8]))
+
+
 def cmd_treinar(args):
     sessoes = montar(args.pastas, args.acoes)
     for nome, amostras in sessoes.items():
@@ -274,6 +301,10 @@ def main():
     p.add_argument("--teste", type=float, default=0.3, help="fração final para teste (1 sessão)")
     p.add_argument("--saida", default="modelos/imitacao.pkl")
     p.set_defaults(func=cmd_treinar)
+    p = sub.add_parser("inspecionar", help="estado no instante de cada aperto × regras")
+    p.add_argument("pastas", nargs="+")
+    p.add_argument("-n", type=int, default=40, help="quantos apertos listar em sequência")
+    p.set_defaults(func=cmd_inspecionar)
     for p in sub.choices.values():
         p.add_argument("--acoes", nargs="+", default=ACOES_PADRAO)
     args = parser.parse_args()

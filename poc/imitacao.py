@@ -27,6 +27,8 @@ NADA = "nada"
 CAP_S = 10.0       # teto para "segundos desde ..."
 CAP_N = 10         # teto para contagens
 SALTO_HP_NOVO = 30.0  # HP do alvo que sobe tanto assim = outro mob
+PRE_ALVO_S = 1.0     # apertos até 1 s antes de a janela do alvo mudar contam para o alvo novo
+TROCA_S = 1.5        # depois do F6 a janela ainda mostra o alvo morto por ~0,5–1 s
 
 
 # --- Features --------------------------------------------------------------------------
@@ -37,6 +39,7 @@ class Contexto:
         self.acoes = list(acoes)
         self.ultimo = {a: None for a in self.acoes}     # t da última vez que apertou
         self.no_alvo = {a: 0 for a in self.acoes}       # vezes apertada desde que o alvo atual surgiu
+        self.recentes = []                              # (t, tecla) dos últimos segundos
         self.t_alvo = None                              # início do alvo atual
         self.nome = None
         self.hp_alvo = []                               # (t, hp) do alvo atual
@@ -45,12 +48,18 @@ class Contexto:
     def apertou(self, t, tecla):
         if tecla in self.ultimo:
             self.ultimo[tecla] = t
+            self.recentes = [(ti, k) for ti, k in self.recentes if t - ti <= PRE_ALVO_S] + [(t, tecla)]
             if self.t_alvo is not None:
                 self.no_alvo[tecla] += 1
 
     def _novo_alvo(self, t):
+        # A janela do alvo atualiza com atraso (jogo + 2 confirmações do rastreador): o que foi
+        # apertado logo antes já era para este alvo. O F6 é o que trouxe o alvo, não conta.
         self.t_alvo = t
         self.no_alvo = {a: 0 for a in self.acoes}
+        for ti, k in self.recentes:
+            if t - ti <= PRE_ALVO_S and k != "F6":
+                self.no_alvo[k] += 1
         self.hp_alvo = []
 
     def atualizar(self, t, estado):
@@ -162,10 +171,13 @@ def dividir(sessoes, frac_teste=0.3):
 
 # --- Baseline de regras ----------------------------------------------------------------
 def politica_regras(f):
-    """Máquina de estados com a barra atual: sem alvo/morto -> F6; alvo novo -> F1, F2; depois
-    alterna F3/F4 (a que está há mais tempo sem uso)."""
+    """Máquina de estados com a barra atual: sem alvo/morto -> F6 (uma vez: enquanto a troca
+    está em andamento, segue atacando); alvo novo -> F1, F2; depois alterna F3/F4 (a que está
+    há mais tempo sem uso)."""
     if f["alvo_presente"] < 0.5 or f["alvo_morto"] > 0.5:
-        return "F6"
+        if f["F6_ha_s"] >= TROCA_S:
+            return "F6"
+        return "F3" if f["F3_ha_s"] >= f["F4_ha_s"] else "F4"
     if f["F1_no_alvo"] == 0:
         return "F1"
     if f["F2_no_alvo"] == 0:

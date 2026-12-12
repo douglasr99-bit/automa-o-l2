@@ -17,6 +17,8 @@ Arquitetura:
     thread de leitura (10/s): lê barras, números, XP, buffs e alvo do último frame,
         atualiza os rastreadores e entrega ao gravador (se estiver gravando)
     thread de entrada (~125/s): teclas/mouse do jogador, para o gravador (só leitura)
+    modo sombra: a cada leitura o modelo de imitação e as regras sugerem uma tecla (sem enviar
+        nada) e a sugestão é comparada com a tecla que o jogador apertou
     - a captura nunca espera pela web; a web só lê o último frame e as métricas
     - /eventos : métricas por SSE (~5x por segundo)
     - /preview : vídeo MJPEG do último frame (JPEG só para visualizar; dataset é PNG)
@@ -44,6 +46,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 import alvo
 import gravador
+import sombra
 from barras import carregar_rois, desenhar_rois, ler_barras
 from buffs import (RastreadorBuffs, carregar_biblioteca, coletar_novos, desenhar_buffs,
                    ler_buffs)
@@ -99,6 +102,10 @@ class Estado:
         with self.lock:
             return self.seq, self.frame
 
+    def instante_ultimo_frame(self):
+        with self.lock:
+            return self.instantes[-1] if self.instantes else None
+
     def publicar_jogo(self, jogo):
         with self.lock:
             self.jogo = jogo
@@ -143,6 +150,7 @@ class Estado:
         if jogo.get("aviso_tamanho") and not dados["aviso"]:
             dados["aviso"] = jogo["aviso_tamanho"]
         dados["gravacao"] = GRAVADOR.status()
+        dados["sombra"] = SOMBRA.status()
         dados["entrada"] = dict(zip(("foco", "mouse", "teclas"), ENTRADA.snapshot())) if ENTRADA else None
         return dados
 
@@ -198,11 +206,14 @@ def loop_leitura(hz=10):
         seq, frame = estado.ultimo_frame()
         if frame is not None and seq != ultimo_seq:  # frame repetido não é lido de novo
             ultimo_seq = seq
+            t_frame = estado.instante_ultimo_frame()
             agora = time.perf_counter()
             try:
                 jogo = ler_jogo(frame, agora)
                 estado.publicar_jogo(jogo)
                 GRAVADOR.registrar(agora, seq, frame, jogo)
+                foco = ENTRADA.snapshot()[0] if ENTRADA else estado.foco
+                SOMBRA.passo(agora, jogo, foco=foco, t_frame=t_frame)
             except Exception as erro:
                 print("leitura:", repr(erro))
         proximo += periodo
@@ -243,6 +254,7 @@ RASTREADOR_BUFFS = RastreadorBuffs(tolerancia_s=2.0)  # tolera o piscar do ícon
 BIBLIOTECA_ALVO = alvo.carregar_biblioteca()  # templates/alvo: moldura + nomes de mobs
 RASTREADOR_ALVO = alvo.RastreadorAlvo()  # estado estável do alvo + kills
 GRAVADOR = gravador.Gravador()  # pasta definida em main (--gravacoes)
+SOMBRA = sombra.Sombra()  # modelos/imitacao.pkl (ou --modelo); sem modelo, fica desligado
 ENTRADA = None  # gravador.MonitorEntrada, criado em main
 TECLAS = dict(gravador.TECLAS_PADRAO)
 estado = Estado()
@@ -558,6 +570,20 @@ async def gravacao_alternar(request: Request):
     return {"ok": True, "info": info, "status": GRAVADOR.status()}
 
 
+@app.post("/api/sombra/zerar")
+def zerar_sombra():
+    """Recomeça a contagem de concordância do modo sombra."""
+    SOMBRA.zerar()
+    return {"ok": True}
+
+
+@app.post("/api/sombra/recarregar")
+async def recarregar_sombra():
+    """Relê o modelo (depois de rodar python imitacao.py treinar de novo)."""
+    ok, info = await asyncio.to_thread(SOMBRA.carregar)
+    return {"ok": ok, "info": info}
+
+
 @app.post("/api/xp/zerar")
 def zerar_xp():
     """Recomeça a medição de XP/hora (ex.: ao trocar de mapa ou de estratégia)."""
@@ -585,9 +611,14 @@ def main():
                         help="pasta das gravações de gameplay (evite o OneDrive: são GB por hora)")
     parser.add_argument("--numeros", action="store_true",
                         help="grava também as teclas 1-0 (cuidado: aparecem em senha e chat)")
+    parser.add_argument("--modelo", default=str(sombra.MODELO_PADRAO),
+                        help="modelo de imitação para o modo sombra (python imitacao.py treinar ...)")
     args = parser.parse_args()
 
     tornar_dpi_aware()  # antes de ler qualquer coordenada
+    if Path(args.modelo).resolve() != SOMBRA.caminho.resolve():
+        SOMBRA.carregar(args.modelo)
+    print("modo sombra:", SOMBRA.erro or f"modelo {SOMBRA.caminho.name} carregado")
     estado.fps_alvo = args.fps
     estado.modo = args.captura
     if args.captura == "janela":
@@ -604,7 +635,11 @@ def main():
     GRAVADOR.pasta_base = Path(args.gravacoes)
     if args.numeros:
         TECLAS.update(gravador.TECLAS_NUMEROS)
-    ENTRADA = gravador.MonitorEntrada(lambda: estado.hwnd, GRAVADOR.evento,
+    def ao_evento(t, tipo, tecla, mouse):
+        GRAVADOR.evento(t, tipo, tecla, mouse)
+        SOMBRA.evento(t, tipo, tecla, mouse)
+
+    ENTRADA = gravador.MonitorEntrada(lambda: estado.hwnd, ao_evento,
                                       lambda: print("gravação:", alternar_gravacao()[1]), TECLAS)
     GRAVADOR.entrada = ENTRADA
     ENTRADA.start()

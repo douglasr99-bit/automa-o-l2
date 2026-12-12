@@ -162,6 +162,29 @@
     </section>
 
     <section class="caixa">
+      <h2>Modo sombra <span style="text-transform:none">(só sugere, não envia teclas)</span></h2>
+      <div class="metricas">
+        <div class="metrica"><div class="rotulo">Modelo sugere</div>
+          <span class="valor" id="smModelo">—</span><span class="unidade" id="smModeloProb"></span>
+          <div class="nota" id="smModeloPapel"></div></div>
+        <div class="metrica"><div class="rotulo">Regras sugerem</div>
+          <span class="valor" id="smRegras">—</span>
+          <div class="nota" id="smMomento"></div></div>
+        <div class="metrica"><div class="rotulo">Concorda com você (modelo)</div>
+          <span class="valor" id="smPctModelo">—</span><span class="unidade">%</span></div>
+        <div class="metrica"><div class="rotulo">Concorda com você (regras)</div>
+          <span class="valor" id="smPctRegras">—</span><span class="unidade">%</span></div>
+      </div>
+      <div class="chips" id="smUltimas" style="margin-top:8px"></div>
+      <div class="nota" id="smPorTecla">—</div>
+      <div class="nota" id="notaSombra">—</div>
+      <div class="controles">
+        <button id="btnZerarSombra" type="button">Zerar concordância</button>
+        <button id="btnRecarregarModelo" type="button">Recarregar modelo</button>
+        <span id="msgSombra"></span></div>
+    </section>
+
+    <section class="caixa">
       <h2>Buffs ativos <span id="bfContagem" style="text-transform:none"></span></h2>
       <div class="chips" id="bfChips"><span class="nota">—</span></div>
       <div class="nota" id="notaBuffs">—</div>
@@ -464,6 +487,54 @@ $("btnZerarKills").addEventListener("click", async () => {
   $("msgAlvo").textContent = "kills zerados";
 });
 
+// ---- Modo sombra ----
+function atualizarSombra(m) {
+  if (!m || !m.ativo) {
+    $("notaSombra").textContent = m && m.erro ? m.erro : "desligado";
+    for (const id of ["smModelo", "smRegras", "smPctModelo", "smPctRegras"]) $(id).textContent = "—";
+    return;
+  }
+  const s = m.sugestao;
+  $("smModelo").textContent = s ? s.modelo : "—";
+  $("smModeloProb").textContent = s ? ` ${Math.round(s.prob * 100)}%` : "";
+  $("smModeloPapel").textContent = s ? `${s.papel} · 2ª: ${s.top[1] ? s.top[1][0] : "—"} · agora: ${s.momento}` : "fora de foco";
+  $("smRegras").textContent = s ? s.regras : "—";
+  $("smMomento").textContent = "";
+  $("smPctModelo").textContent = m.modelo_pct ?? "—";
+  $("smPctRegras").textContent = m.regras_pct ?? "—";
+  $("smUltimas").replaceChildren(...m.ultimas.map((u) => {
+    const el = document.createElement("span");
+    el.className = "chip" + (u.modelo === u.real ? "" : " sumindo");
+    el.textContent = u.real;
+    const sm = document.createElement("small");
+    sm.textContent = `M ${u.modelo === u.real ? "✓" : u.modelo} · R ${u.regras === u.real ? "✓" : u.regras}`;
+    el.appendChild(sm);
+    return el;
+  }));
+  const pt = Object.entries(m.por_tecla).map(([k, v]) => `${k}: ${v.n}× M ${v.modelo}% R ${v.regras}%`);
+  $("smPorTecla").textContent = pt.length ? pt.join(" · ") : "aperte as teclas de ação no jogo para comparar";
+  const l = m.latencia;
+  let nota = `${m.n} apertos comparados em ${m.minutos} min · modelo ${m.modelo} (${m.sessoes.join(", ")})`;
+  if (l.decisao_p50 !== undefined) nota += ` · decisão p50 ${fmt(l.decisao_p50, 1)} ms / p95 ${fmt(l.decisao_p95, 1)} ms`;
+  if (l.ponta_p50 !== undefined) nota += ` · frame→sugestão p50 ${fmt(l.ponta_p50, 0)} ms / p95 ${fmt(l.ponta_p95, 0)} ms`;
+  $("notaSombra").textContent = nota;
+}
+
+$("btnZerarSombra").addEventListener("click", async () => {
+  await fetch("/api/sombra/zerar", { method: "POST" });
+  $("msgSombra").textContent = "zerado";
+});
+
+$("btnRecarregarModelo").addEventListener("click", async () => {
+  $("msgSombra").textContent = "carregando…";
+  try {
+    const j = await (await fetch("/api/sombra/recarregar", { method: "POST" })).json();
+    $("msgSombra").textContent = j.info;
+  } catch (e) {
+    $("msgSombra").textContent = "erro ao recarregar";
+  }
+});
+
 // ---- Buffs ----
 function atualizarBuffs(b, tempoMs) {
   if (!b) { $("notaBuffs").textContent = "sem frame"; return; }
@@ -556,6 +627,7 @@ fonte.onmessage = (ev) => {
   atualizarBuffs(d.buffs, d.tempo_buffs_ms);
   atualizarAlvo(d.alvo, d.tempo_alvo_ms);
   atualizarGravacao(d.gravacao, d.entrada);
+  atualizarSombra(d.sombra);
 };
 </script>
 </body>

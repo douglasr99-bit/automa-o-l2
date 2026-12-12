@@ -15,5 +15,10 @@
            "hp": {"x0": 709, "x1": 858, "y_bar": [26, 31], "linhas_leitura": [29, 30], "hue": [[0, 10], [170, 179]]}},
   "buffs": {"x0": 202, "y0": 0, "passo": 26, "colunas": 12, "linhas": 4,
             "tipos_linha": ["buff", "buff", "musica_danca", "especial"],
-            "v_borda_min": 92, "detalhe_min": 25, "dist_max": 0.04, "canto_contador": 9}
+            "v_borda_min": 92, "detalhe_min": 25, "dist_max": 0.04, "canto_contador": 9},
+  "yolo": {"_comentario": "Retângulos [x0, y0, x1, y1] da interface, cobertos de cinza no dataset e na detecção.",
+           "mascaras": {"status": [0, 0, 190, 70], "buffs": [190, 0, 515, 130], "alvo": [690, 0, 870, 45],
+                        "minimapa": [1150, 0, 1360, 210], "chat": [0, 325, 350, 685],
+                        "atalhos": [350, 555, 860, 685], "menu": [1190, 590, 1360, 685],
+                        "rodape": [0, 685, 1360, 705]}}
 }

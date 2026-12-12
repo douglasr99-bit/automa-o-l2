@@ -186,9 +186,12 @@ def politica_regras(f):
 
 # --- Avaliação -------------------------------------------------------------------------
 def _relatorio(titulo, y_true, y_pred, classes):
+    import warnings
     from sklearn.metrics import accuracy_score, balanced_accuracy_score, confusion_matrix
     acc = accuracy_score(y_true, y_pred)
-    bal = balanced_accuracy_score(y_true, y_pred)
+    with warnings.catch_warnings():  # previsão de classe ausente no teste (ex.: F6) é esperada
+        warnings.simplefilter("ignore", UserWarning)
+        bal = balanced_accuracy_score(y_true, y_pred)
     print(f"  {titulo:<28} acerto {acc:6.1%}   acerto balanceado {bal:6.1%}")
     return acc, bal, confusion_matrix(y_true, y_pred, labels=classes)
 

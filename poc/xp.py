@@ -69,7 +69,7 @@ def ler_xp(img, rois=None, templates=None):
          "dist_max": round(max(dists), 3) if dists else None}
     if not m:
         r["motivo"] = "caractere desconhecido" if "?" in texto else "formato inválido"
-    elif not 0.0 <= float(texto) < 100.0:
+    elif not 0.0 <= float(texto) <= 100.0:  # 100.0000% aparece no nível máximo
         r["motivo"] = "fora de 0–100%"
     else:
         r["pct"], r["valido"] = float(texto), True

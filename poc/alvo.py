@@ -5,9 +5,10 @@ Layout medido nos prints (área cliente 1356x695, rois.json["alvo"]):
     │  ████████████████████████████████  │   y 27-30: HP do alvo (vermelho, x 709-858, SEM números)
     └────────────────────────────────────┘   (jogador selecionado tem também MP, y 35-38)
 
-1. Tem alvo?  A moldura da janela tem dois elementos fixos: o "»" à esquerda e o X à direita.
-   Correlação com o template de cada um: com janela >= 0,99; sem janela (céu de lava,
-   chão) <= 0,4. Limite: assinatura_min = 0,8. Sem essa checagem o céu vermelho
+1. Tem alvo?  O botão X da janela é fixo. Correlação com o template dele: com janela
+   >= 0,99; sem janela (céu de lava, chão) <= 0,6. Limite: assinatura_min = 0,8.
+   (O "»" à esquerda NÃO serve: é um botão que muda de estado, ^ ou v.)
+   As partes usadas são as de rois.json["alvo"]["assinatura"]; templates extras são ignorados. Sem essa checagem o céu vermelho
    seria lido como "HP 100%".
    Os templates da moldura são salvos do 1º frame com alvo (botão do painel ou CLI).
 2. HP: a mesma regra das barras do personagem (coluna cheia mais à direita).
@@ -100,9 +101,12 @@ def assinatura(img, cfg, moldura):
     if not moldura:
         return None
     folga = cfg["folga_busca"]
+    partes = [p for p in cfg["assinatura"] if p in moldura]
+    if not partes:
+        return None
     menor = 1.0
-    for parte, tpl in moldura.items():
-        caixa = cfg["assinatura"][parte]
+    for parte in partes:
+        tpl, caixa = moldura[parte], cfg["assinatura"][parte]
         (x0, x1), (y0, y1) = caixa["x"], caixa["y"]
         regiao = _cinza(img[max(y0 - folga, 0):y1 + folga, max(x0 - folga, 0):x1 + folga])
         if regiao.shape[0] < tpl.shape[0] or regiao.shape[1] < tpl.shape[1]:

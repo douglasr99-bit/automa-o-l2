@@ -24,3 +24,5 @@ venv/
 # gravações de gameplay (GB por hora)
 gravacoes/
 L2Gravacoes/
+poc/modelos/
+dataset.csv

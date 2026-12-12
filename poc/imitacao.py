@@ -87,7 +87,6 @@ class Contexto:
             "alvo_presente": float(presente),
             "alvo_morto": float(bool(alvo.get("morto"))),
             "alvo_hp": float(hp) if presente and hp is not None else -1.0,
-            "alvo_conhecido": float(presente and alvo.get("nome") is not None),
             "alvo_ha_s": min(t - self.t_alvo, CAP_S * 3) if self.t_alvo is not None else -1.0,
             "alvo_dhp_1s": self._delta_hp(t, 1.0),
             "buffs": float(len(estado.get("buffs") or [])),

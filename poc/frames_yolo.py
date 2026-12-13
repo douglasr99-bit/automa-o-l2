@@ -48,7 +48,7 @@ COMO IMPORTAR NO LABEL STUDIO
 REGRAS DE ANOTAÇÃO (siga sempre as mesmas: inconsistência derruba o mAP)
   - mob: todo monstro vivo com pelo menos ~{min_px} px de altura nesta imagem.
   - mob_morto: corpo caído no chão (depois da morte, antes de sumir).
-  - Caixa justa ao CORPO: sem o nome, sem o nível, sem os círculos azuis/vermelhos do chão.
+  - Caixa justa ao CORPO: sem o nome, sem o nível, sem os círculos nas pontas do nome.
   - Mob cortado pela borda ou pela área cinza: anote a parte visível se ao menos metade aparece;
     menos que isso, não anote.
   - Mob coberto por efeito de magia: anote se você consegue dizer onde está o corpo.

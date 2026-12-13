@@ -35,8 +35,9 @@ TROCA_S = 1.5        # depois do F6 a janela ainda mostra o alvo morto por ~0,5�
 class Contexto:
     """Histórico curto que vira o vetor de features. Alimentar na ordem do tempo."""
 
-    def __init__(self, acoes=ACOES_PADRAO):
+    def __init__(self, acoes=ACOES_PADRAO, mundo=False):
         self.acoes = list(acoes)
+        self.mundo = mundo  # usa as features do detector YOLO (gravações feitas com ele ligado)
         self.ultimo = {a: None for a in self.acoes}     # t da última vez que apertou
         self.no_alvo = {a: 0 for a in self.acoes}       # vezes apertada desde que o alvo atual surgiu
         self.recentes = []                              # (t, tecla) dos últimos segundos
@@ -91,6 +92,15 @@ class Contexto:
             "alvo_dhp_1s": self._delta_hp(t, 1.0),
             "buffs": float(len(estado.get("buffs") or [])),
         }
+        if self.mundo:
+            m = estado.get("mundo")
+            f["mundo_ok"] = float(m is not None)
+            f["mobs_vivos"] = float(m["mobs_vivos"]) if m else 0.0
+            f["mobs_mortos"] = float(m["mobs_mortos"]) if m else 0.0
+            f["mob_dist"] = float(m["mob_dist"]) if m else -1.0
+            f["mobs_perto"] = float(m["mobs_perto"]) if m else 0.0
+            sem = m.get("sem_mob_ha_s") if m else None
+            f["sem_mob_ha_s"] = min(float(sem), CAP_S * 3) if sem is not None else -1.0
         for a in self.acoes:
             u = self.ultimo[a]
             f[f"{a}_ha_s"] = min(t - u, CAP_S) if u is not None else CAP_S
@@ -118,14 +128,14 @@ def _ler_jsonl(caminho):
     return linhas
 
 
-def montar_sessao(pasta, acoes=ACOES_PADRAO):
+def montar_sessao(pasta, acoes=ACOES_PADRAO, mundo=False):
     """Lista de (features: dict, rótulo: str) de uma sessão."""
     pasta = Path(pasta)
     estados = _ler_jsonl(pasta / "estado.jsonl")
     apertos = [(e["t"], e["tecla"]) for e in _ler_jsonl(pasta / "eventos.jsonl")
                if e.get("tipo") == "desce" and e.get("tecla") in acoes]
     apertos.sort()
-    ctx = Contexto(acoes)
+    ctx = Contexto(acoes, mundo)
     amostras, j = [], 0
     for i, est in enumerate(estados):
         t = est["t"]
@@ -144,8 +154,8 @@ def montar_sessao(pasta, acoes=ACOES_PADRAO):
     return amostras
 
 
-def montar(pastas, acoes=ACOES_PADRAO):
-    return {Path(p).name: montar_sessao(p, acoes) for p in pastas}
+def montar(pastas, acoes=ACOES_PADRAO, mundo=False):
+    return {Path(p).name: montar_sessao(p, acoes, mundo) for p in pastas}
 
 
 def para_matriz(amostras, nomes=None):
@@ -278,7 +288,11 @@ def cmd_inspecionar(args):
 
 
 def cmd_treinar(args):
-    sessoes = montar(args.pastas, args.acoes)
+    sessoes = montar(args.pastas, args.acoes, args.mundo)
+    if args.mundo:
+        for nome, amostras in sessoes.items():
+            ok = sum(f["mundo_ok"] for f, _ in amostras) / max(1, len(amostras))
+            print(f"sessão {nome}: detector presente em {ok:.0%} das linhas")
     for nome, amostras in sessoes.items():
         c = Counter(r for _, r in amostras)
         print(f"sessão {nome}: {len(amostras)} linhas em foco · " +
@@ -296,7 +310,7 @@ def cmd_treinar(args):
     saida = Path(args.saida)
     saida.parent.mkdir(parents=True, exist_ok=True)
     with open(saida, "wb") as f:
-        pickle.dump({"formato": 1, "acoes": args.acoes, "papeis": PAPEIS,
+        pickle.dump({"formato": 1, "acoes": args.acoes, "papeis": PAPEIS, "mundo": args.mundo,
                      "decisao": {k: decisao[k] for k in ("floresta", "features", "classes")},
                      "momento": {k: momento[k] for k in ("floresta", "features", "classes")},
                      "sessoes": sorted(sessoes)}, f)
@@ -314,6 +328,8 @@ def main():
     p.add_argument("pastas", nargs="+")
     p.add_argument("--teste", type=float, default=0.3, help="fração final para teste (1 sessão)")
     p.add_argument("--saida", default="modelos/imitacao.pkl")
+    p.add_argument("--mundo", action="store_true",
+                   help="usa as features do YOLO (só para sessões gravadas com o detector ligado)")
     p.set_defaults(func=cmd_treinar)
     p = sub.add_parser("inspecionar", help="estado no instante de cada aperto × regras")
     p.add_argument("pastas", nargs="+")

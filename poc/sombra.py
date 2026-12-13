@@ -46,8 +46,8 @@ class Sombra:
             try:
                 with open(self.caminho, "rb") as f:  # arquivo gerado por você mesmo (pickle)
                     modelo = pickle.load(f)
-                faltando = [n for n in modelo["decisao"]["features"]
-                            if n not in imitacao.Contexto(modelo["acoes"]).atualizar(0.0, {})]
+                ctx = imitacao.Contexto(modelo["acoes"], modelo.get("mundo", False))
+                faltando = [n for n in modelo["decisao"]["features"] if n not in ctx.atualizar(0.0, {})]
                 if faltando:
                     erro, modelo = f"modelo de outra versão (features {faltando}): treine de novo", None
                 else:
@@ -67,7 +67,7 @@ class Sombra:
     def _zerar(self):
         acoes = self.modelo["acoes"] if self.modelo else imitacao.ACOES_PADRAO
         self.acoes = list(acoes)
-        self.ctx = imitacao.Contexto(acoes)
+        self.ctx = imitacao.Contexto(acoes, self.modelo.get("mundo", False) if self.modelo else False)
         self.pendentes = []         # apertos ainda não processados (thread de entrada)
         self.anterior = None        # sugestão do último tick: (t, modelo, regras)
         self.sugestao = None
@@ -187,7 +187,10 @@ def _jogo_de_compacto(est):
     a = est.get("alvo")
     alvo = dict(a, kills=est.get("kills")) if a else None
     buffs = {"ativos": {n: {} for n in est.get("buffs") or []}} if est.get("buffs") is not None else None
-    return {"barras": barras, "numeros": numeros, "alvo": alvo, "buffs": buffs,
+    m = est.get("mundo")
+    mundo = ({"pronto": True, **m, "deteccoes": [dict(zip(("classe", "conf", "x0", "y0", "x1", "y1"), c))
+                                                 for c in m.get("caixas", [])]} if m else None)
+    return {"barras": barras, "numeros": numeros, "alvo": alvo, "buffs": buffs, "mundo": mundo,
             "xp": {"xp": est.get("xp")} if est.get("xp") is not None else None}
 
 

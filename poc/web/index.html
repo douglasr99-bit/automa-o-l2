@@ -162,6 +162,20 @@
     </section>
 
     <section class="caixa">
+      <h2>Mundo (YOLO)</h2>
+      <div class="metricas">
+        <div class="metrica"><div class="rotulo">Mobs vivos</div><div class="valor" id="mdVivos">—</div></div>
+        <div class="metrica"><div class="rotulo">Corpos</div><div class="valor" id="mdMortos">—</div></div>
+        <div class="metrica"><div class="rotulo">Mob mais perto</div>
+          <span class="valor" id="mdDist">—</span><span class="unidade">px</span></div>
+        <div class="metrica"><div class="rotulo">Perto do personagem</div><div class="valor" id="mdPerto">—</div></div>
+      </div>
+      <div class="nota" id="notaMundo">—</div>
+      <div class="controles"><button id="btnRecarregarYolo" type="button">Recarregar YOLO</button>
+        <span id="msgYolo"></span></div>
+    </section>
+
+    <section class="caixa">
       <h2>Modo sombra <span style="text-transform:none">(só sugere, não envia teclas)</span></h2>
       <div class="metricas">
         <div class="metrica"><div class="rotulo">Modelo sugere</div>
@@ -487,6 +501,34 @@ $("btnZerarKills").addEventListener("click", async () => {
   $("msgAlvo").textContent = "kills zerados";
 });
 
+// ---- Mundo (YOLO) ----
+function atualizarMundo(m) {
+  const ids = ["mdVivos", "mdMortos", "mdDist", "mdPerto"];
+  if (!m || !m.ativo || !m.pronto) {
+    for (const id of ids) $(id).textContent = "—";
+    $("notaMundo").textContent = !m ? "sem frame" : (m.erro || "aguardando a 1ª detecção…");
+    return;
+  }
+  $("mdVivos").textContent = m.mobs_vivos;
+  $("mdMortos").textContent = m.mobs_mortos;
+  $("mdDist").textContent = m.mob_dist >= 0 ? Math.round(m.mob_dist) : "—";
+  $("mdPerto").textContent = m.mobs_perto;
+  let nota = `${m.modelo} em ${m.dispositivo === "cpu" ? "CPU" : "GPU"} · ${m.hz ?? "—"} detecções/s · ` +
+    `detecção p50 ${fmt(m.ms_p50, 1)} ms / p95 ${fmt(m.ms_p95, 1)} ms · idade ${m.idade_ms} ms`;
+  if (m.sem_mob_ha_s !== null && m.mobs_vivos === 0) nota += ` · sem mob há ${fmt(m.sem_mob_ha_s, 0)} s`;
+  $("notaMundo").textContent = nota + " · caixas no preview com “ROIs”";
+}
+
+$("btnRecarregarYolo").addEventListener("click", async () => {
+  $("msgYolo").textContent = "carregando…";
+  try {
+    const j = await (await fetch("/api/yolo/recarregar", { method: "POST" })).json();
+    $("msgYolo").textContent = j.info;
+  } catch (e) {
+    $("msgYolo").textContent = "erro ao recarregar";
+  }
+});
+
 // ---- Modo sombra ----
 function atualizarSombra(m) {
   if (!m || !m.ativo) {
@@ -628,6 +670,7 @@ fonte.onmessage = (ev) => {
   atualizarAlvo(d.alvo, d.tempo_alvo_ms);
   atualizarGravacao(d.gravacao, d.entrada);
   atualizarSombra(d.sombra);
+  atualizarMundo(d.mundo);
 };
 </script>
 </body>

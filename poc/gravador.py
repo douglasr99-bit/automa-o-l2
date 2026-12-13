@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 PASTA_PADRAO = Path.home() / "L2Gravacoes"  # fora do OneDrive: são GB por hora
 VK_PAUSE = 0x13
@@ -146,7 +147,15 @@ def compactar(jogo):
     x = jogo.get("xp")
     saida["xp"] = x["xp"] if x else None
     saida["kills"] = a["kills"] if a else None
+    m = jogo.get("mundo")  # detector YOLO (None se desligado ou ainda sem detecção)
+    saida["mundo"] = ({**{k: m[k] for k in CAMPOS_MUNDO},
+                       "caixas": [[d["classe"], d["conf"], d["x0"], d["y0"], d["x1"], d["y1"]]
+                                  for d in m["deteccoes"]]}
+                      if m and m.get("pronto") else None)
     return saida
+
+
+CAMPOS_MUNDO = ("mobs_vivos", "mobs_mortos", "mob_dist", "mobs_perto", "sem_mob_ha_s", "idade_ms")
 
 
 # --- Gravador ----------------------------------------------------------------------
@@ -315,12 +324,17 @@ def cmd_resumo(args):
         n = len(estados)
         lidos = {c: sum(1 for e in estados if e.get(c) is not None) / n for c in ("cp", "hp", "mp", "xp")}
         lidos["buffs"] = sum(1 for e in estados if e.get("buffs")) / n
+        lidos["mundo (yolo)"] = sum(1 for e in estados if e.get("mundo")) / n
         lidos["alvo calibrado"] = sum(1 for e in estados if e["alvo"] and e["alvo"]["presente"] is not None) / n
         print("  leituras válidas:", " · ".join(f"{c} {v:.0%}" for c, v in lidos.items()))
         nomes = collections.Counter(e["alvo"]["nome"] or "?" for e in estados
                                     if e["alvo"] and e["alvo"]["presente"])
         if nomes:
             print("  alvos:", ", ".join(f"{k} {v / n:.0%}" for k, v in nomes.most_common()))
+        mundo = [e["mundo"] for e in estados if e.get("mundo")]
+        if mundo:
+            vivos = np.array([m["mobs_vivos"] for m in mundo])
+            print(f"  mobs vivos na tela: média {vivos.mean():.1f} · sem nenhum {np.mean(vivos == 0):.0%} do tempo")
         if kills:
             print(f"  kills na sessão: {kills[-1] - kills[0]}")
         if len(xp) > 1:

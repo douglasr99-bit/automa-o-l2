@@ -17,6 +17,7 @@ Arquitetura:
     thread de leitura (10/s): lê barras, números, XP, buffs e alvo do último frame,
         atualiza os rastreadores e entrega ao gravador (se estiver gravando)
     thread de entrada (~125/s): teclas/mouse do jogador, para o gravador (só leitura)
+    thread do detector (5/s): YOLO no último frame (mobs na tela), usado pela leitura e pelo preview
     modo sombra: a cada leitura o modelo de imitação e as regras sugerem uma tecla (sem enviar
         nada) e a sugestão é comparada com a tecla que o jogador apertou
     - a captura nunca espera pela web; a web só lê o último frame e as métricas
@@ -45,6 +46,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 import alvo
+import detector
 import gravador
 import sombra
 from barras import carregar_rois, desenhar_rois, ler_barras
@@ -145,7 +147,7 @@ class Estado:
         with self.lock:
             jogo = self.jogo
         for chave in ("barras", "numeros", "xp", "buffs", "alvo", "tempo_barras_ms", "tempo_numeros_ms",
-                      "tempo_xp_ms", "tempo_buffs_ms", "tempo_alvo_ms", "tempo_leitura_ms"):
+                      "tempo_xp_ms", "tempo_buffs_ms", "tempo_alvo_ms", "tempo_leitura_ms", "mundo"):
             dados[chave] = jogo.get(chave)
         if jogo.get("aviso_tamanho") and not dados["aviso"]:
             dados["aviso"] = jogo["aviso_tamanho"]
@@ -189,8 +191,31 @@ def ler_jogo(frame, agora):
     dados["alvo"] = {"leitura": {k: v for k, v in leitura_alvo.items() if k != "x_fim"},
                      "nomes_salvos": len(BIBLIOTECA_ALVO["nomes"]),
                      **RASTREADOR_ALVO.resumo(agora)}
+    dados["mundo"] = (DETECTOR.resumo(agora) if DETECTOR
+                      else {"ativo": False, "erro": "detector desligado (--sem-yolo)"})
     dados["tempo_leitura_ms"] = round((time.perf_counter() - t_inicio) * 1000, 3)
     return dados
+
+
+def loop_deteccao(hz=5):
+    """YOLO no último frame, no seu próprio ritmo (a GPU é dividida com o jogo)."""
+    periodo = 1.0 / hz
+    proximo = time.perf_counter()
+    ultimo_seq = None
+    while not parar.is_set():
+        seq, frame = estado.ultimo_frame()
+        if DETECTOR is not None and DETECTOR.ativo and frame is not None and seq != ultimo_seq:
+            ultimo_seq = seq
+            try:
+                DETECTOR.passo(seq, np.ascontiguousarray(frame))
+            except Exception as erro:
+                print("detector:", repr(erro))
+        proximo += periodo
+        espera = proximo - time.perf_counter()
+        if espera > 0:
+            time.sleep(espera)
+        else:
+            proximo = time.perf_counter()
 
 
 def loop_leitura(hz=10):
@@ -254,6 +279,7 @@ RASTREADOR_BUFFS = RastreadorBuffs(tolerancia_s=2.0)  # tolera o piscar do ícon
 BIBLIOTECA_ALVO = alvo.carregar_biblioteca()  # templates/alvo: moldura + nomes de mobs
 RASTREADOR_ALVO = alvo.RastreadorAlvo()  # estado estável do alvo + kills
 GRAVADOR = gravador.Gravador()  # pasta definida em main (--gravacoes)
+DETECTOR = None  # detector.Detector, criado em main (--yolo / --sem-yolo)
 SOMBRA = sombra.Sombra()  # modelos/imitacao.pkl (ou --modelo); sem modelo, fica desligado
 ENTRADA = None  # gravador.MonitorEntrada, criado em main
 TECLAS = dict(gravador.TECLAS_PADRAO)
@@ -473,6 +499,8 @@ def codificar_jpeg(frame, qualidade, escala, rois=False):
         frame = desenhar_rois(frame, ROIS)  # desenha numa cópia: o frame publicado não muda
         desenhar_buffs(frame, ler_buffs(copia, ROIS, BIBLIOTECA_BUFFS), ROIS)
         alvo.desenhar_alvo(frame, alvo.ler_alvo(copia, ROIS, BIBLIOTECA_ALVO), ROIS)
+        if DETECTOR is not None:
+            DETECTOR.desenhar(frame)
     if escala != 1.0:
         frame = cv2.resize(frame, None, fx=escala, fy=escala, interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", np.ascontiguousarray(frame),
@@ -570,6 +598,15 @@ async def gravacao_alternar(request: Request):
     return {"ok": True, "info": info, "status": GRAVADOR.status()}
 
 
+@app.post("/api/yolo/recarregar")
+async def recarregar_yolo():
+    """Relê o modelo YOLO (ex.: depois de copiar um best.pt novo para poc/modelos/yolo_mob.pt)."""
+    if DETECTOR is None:
+        return JSONResponse({"ok": False, "info": "detector desligado (--sem-yolo)"}, status_code=409)
+    ok, info = await asyncio.to_thread(DETECTOR.carregar)
+    return {"ok": ok, "info": info}
+
+
 @app.post("/api/sombra/zerar")
 def zerar_sombra():
     """Recomeça a contagem de concordância do modo sombra."""
@@ -611,6 +648,11 @@ def main():
                         help="pasta das gravações de gameplay (evite o OneDrive: são GB por hora)")
     parser.add_argument("--numeros", action="store_true",
                         help="grava também as teclas 1-0 (cuidado: aparecem em senha e chat)")
+    parser.add_argument("--yolo", default=str(detector.MODELO_PADRAO), help="modelo YOLO (best.pt)")
+    parser.add_argument("--yolo-hz", type=float, default=5.0, help="detecções por segundo")
+    parser.add_argument("--yolo-conf", type=float, default=0.35, help="confiança mínima")
+    parser.add_argument("--yolo-imgsz", type=int, default=1024)
+    parser.add_argument("--sem-yolo", action="store_true", help="não carrega o detector")
     parser.add_argument("--modelo", default=str(sombra.MODELO_PADRAO),
                         help="modelo de imitação para o modo sombra (python imitacao.py treinar ...)")
     args = parser.parse_args()
@@ -630,6 +672,11 @@ def main():
     loop = loop_captura_janela if args.captura == "janela" else loop_captura_tela
     threading.Thread(target=loop, args=(args.fps,), daemon=True, name="captura").start()
     threading.Thread(target=loop_leitura, daemon=True, name="leitura").start()
+    global DETECTOR
+    if not args.sem_yolo:
+        DETECTOR = detector.Detector(args.yolo, imgsz=args.yolo_imgsz, conf=args.yolo_conf)
+        print("detector:", DETECTOR.erro or f"{DETECTOR.caminho.name} em {DETECTOR.dispositivo}")
+        threading.Thread(target=loop_deteccao, args=(args.yolo_hz,), daemon=True, name="deteccao").start()
 
     global ENTRADA
     GRAVADOR.pasta_base = Path(args.gravacoes)

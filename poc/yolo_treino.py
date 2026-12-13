@@ -4,6 +4,8 @@ Uso (na pasta poc, com o .venv do projeto; pip install ultralytics):
   python yolo_treino.py preparar <export.json> --lote C:\\Users\\voce\\L2Dataset\\lote1
   python yolo_treino.py treinar  C:\\Users\\voce\\L2Dataset\\lote1\\yolo\\data.yaml
   python yolo_treino.py velocidade <best.pt> C:\\Users\\voce\\L2Dataset\\lote1\\images
+  python yolo_treino.py preanotar <best.pt> --lote ...\\lote1 --exports ...\\lote1\\export.json
+  python yolo_treino.py preparar <export1.json> <export2.json> --lote ...   # junta os dois projetos
 
 preparar:
   - lê o export JSON do Label Studio (Export -> JSON). Usa só as tarefas ENVIADAS (Submit):
@@ -17,6 +19,7 @@ preparar:
     (para escolher o imgsz).
 """
 import argparse
+from urllib.parse import quote, unquote
 import csv
 import json
 import re
@@ -36,21 +39,27 @@ MAX_DENTRO_MASCARA = 0.5  # caixa com mais que isso dentro da máscara é descar
 
 # --- Label Studio ----------------------------------------------------------------------
 def nome_original(caminho_ls):
-    """/data/upload/3/1a2b3c4d-20261213_090019_000123.png -> 20261213_090019_000123.png"""
-    nome = Path(str(caminho_ls).split("?")[0]).name
-    return re.sub(r"^[0-9a-f]{8}-", "", nome)
+    """/data/upload/3/1a2b3c4d-20261213_090019_000123.png -> 20261213_090019_000123.png
+    /data/local-files/?d=L2Dataset/lote1/images/20261213_090019_000123.png -> idem"""
+    texto = str(caminho_ls)
+    if "?d=" in texto:
+        return Path(unquote(texto.split("?d=", 1)[1]).replace("\\", "/")).name
+    return re.sub(r"^[0-9a-f]{8}-", "", Path(texto.split("?")[0]).name)
 
 
 def ler_export(caminho):
-    """[(nome_original, [(classe, x, y, w, h) em fração 0–1, centro])] das tarefas enviadas."""
+    """[(nome_original, [(classe, x, y, w, h) em fração 0–1, centro])] das tarefas enviadas,
+    contagem do que foi ignorado e [(segundos na imagem, veio de pré-anotação?)]."""
     tarefas = json.loads(Path(caminho).read_text(encoding="utf-8"))
-    saida, ignoradas = [], Counter()
+    saida, ignoradas, tempos = [], Counter(), []
     for t in tarefas:
         anots = [a for a in t.get("annotations", []) if not a.get("was_cancelled")]
         if not anots:
             ignoradas["sem anotação ou pulada"] += 1
             continue
         a = max(anots, key=lambda a: a.get("updated_at") or a.get("created_at") or "")  # a mais recente
+        if a.get("lead_time"):
+            tempos.append((float(a["lead_time"]), bool(t.get("predictions") or a.get("parent_prediction"))))
         caixas = []
         for r in a.get("result", []):
             if r.get("type") != "rectanglelabels":
@@ -71,7 +80,7 @@ def ler_export(caminho):
             ignoradas["tarefa sem imagem"] += 1
             continue
         saida.append((nome_original(imagem), caixas))
-    return saida, ignoradas
+    return saida, ignoradas, tempos
 
 
 # --- Máscara ---------------------------------------------------------------------------
@@ -98,11 +107,17 @@ def _manifesto(lote):
         return {l["arquivo"]: l for l in csv.DictReader(f)}
 
 
-def preparar(export, lote, frac_val=FRAC_VAL):
+def preparar(exports, lote, frac_val=FRAC_VAL):
     lote = Path(lote)
     mascaras, _ = carregar_mascaras()
     manifesto = _manifesto(lote)
-    tarefas, ignoradas = ler_export(export)
+    por_nome, ignoradas, tempos = {}, Counter(), []
+    for export in exports:  # vários projetos (manual + correção): o último export vence
+        t, ig, tp = ler_export(export)
+        por_nome.update(dict(t))
+        ignoradas.update(ig)
+        tempos += tp
+    tarefas = sorted(por_nome.items())
     saida = lote / "yolo"
     if saida.exists():
         shutil.rmtree(saida)
@@ -150,11 +165,11 @@ def preparar(export, lote, frac_val=FRAC_VAL):
     yaml = saida / "data.yaml"
     yaml.write_text(f"path: {saida.as_posix()}\ntrain: images/train\nval: images/val\n"
                     f"names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(CLASSES)), encoding="utf-8")
-    return yaml, cont, ignoradas, alturas, faltando
+    return yaml, cont, ignoradas, alturas, faltando, tempos
 
 
 def cmd_preparar(args):
-    yaml, cont, ignoradas, alturas, faltando = preparar(args.export, args.lote, args.val)
+    yaml, cont, ignoradas, alturas, faltando, tempos = preparar(args.exports, args.lote, args.val)
     print(f"{'':<8}{'imagens':>9}{'negativas':>11}" + "".join(f"{c:>11}" for c in CLASSES))
     for parte in ("train", "val"):
         c = cont[parte]
@@ -170,6 +185,10 @@ def cmd_preparar(args):
               f"mediana {np.median(a):.0f} · máx {a.max():.0f}")
         if np.percentile(a, 10) < 16:
             print("  há muitos mobs pequenos: treine com --imgsz 1280 (ou 1024 no mínimo)")
+    for pre, rotulo in ((False, "do zero"), (True, "corrigindo pré-anotação")):
+        t = [s for s, p in tempos if p == pre]
+        if t:
+            print(f"tempo por imagem ({rotulo}): mediana {np.median(t):.0f} s · média {np.mean(t):.0f} s · {len(t)} imagens")
     if cont["val"]["imagens"] == 0:
         print("ATENÇÃO: validação vazia (poucas imagens por sessão). Anote mais antes de treinar.")
     print(f"\ndata.yaml: {yaml}")
@@ -228,11 +247,64 @@ def cmd_velocidade(args):
           f"p95 {np.percentile(t, 95):.1f} ms · média de {np.mean(deteccoes):.1f} detecções/imagem")
 
 
+# --- pré-anotação ----------------------------------------------------------------------
+def preanotar(modelo_pt, lote, exports=(), raiz=None, conf=0.3, imgsz=1024, dispositivo=None):
+    """Detecta nas imagens do lote ainda NÃO anotadas e gera tarefas do Label Studio com as
+    caixas como predições (o anotador só corrige). As imagens são servidas pelo próprio
+    Label Studio a partir do disco (local files): nada é enviado de novo."""
+    from ultralytics import YOLO
+    lote = Path(lote)
+    raiz = Path(raiz) if raiz else Path.home()
+    feitas = set()
+    for e in exports:
+        feitas |= {n for n, _ in ler_export(e)[0]}
+    mascaras, _ = carregar_mascaras()
+    manifesto = _manifesto(lote)
+    modelo = YOLO(modelo_pt)
+    disp = dispositivo or dispositivo_auto()
+    tarefas, n_caixas = [], 0
+    for caminho in sorted((lote / "images").glob("*.png")):
+        if caminho.name in feitas:
+            continue
+        img = ler_png(caminho)
+        escala = float(manifesto.get(caminho.name, {}).get("escala") or 1.0)
+        altura, largura = img.shape[:2]
+        r = modelo.predict(aplicar_mascara(img, mascaras, escala), imgsz=imgsz, conf=conf,
+                           device=disp, verbose=False)[0]
+        resultado = []
+        for (x0, y0, x1, y1), k, c in zip(r.boxes.xyxy.tolist(), r.boxes.cls.tolist(), r.boxes.conf.tolist()):
+            resultado.append({
+                "from_name": "label", "to_name": "image", "type": "rectanglelabels",
+                "original_width": largura, "original_height": altura, "image_rotation": 0,
+                "value": {"x": 100 * x0 / largura, "y": 100 * y0 / altura,
+                          "width": 100 * (x1 - x0) / largura, "height": 100 * (y1 - y0) / altura,
+                          "rotation": 0, "rectanglelabels": [CLASSES[int(k)]]},
+                "score": round(float(c), 3)})
+        n_caixas += len(resultado)
+        relativo = caminho.resolve().relative_to(raiz.resolve()).as_posix()
+        tarefas.append({"data": {"image": f"/data/local-files/?d={quote(relativo)}"},
+                        "predictions": [{"model_version": Path(modelo_pt).parent.parent.name,
+                                         "score": round(float(np.mean(r.boxes.conf.tolist())), 3)
+                                         if resultado else 0.0,
+                                         "result": resultado}]})
+    return tarefas, n_caixas, len(feitas)
+
+
+def cmd_preanotar(args):
+    tarefas, n_caixas, n_feitas = preanotar(args.modelo, args.lote, args.exports, args.raiz,
+                                            args.conf, args.imgsz, args.dispositivo)
+    saida = Path(args.lote) / "preanotacao.json"
+    saida.write_text(json.dumps(tarefas, ensure_ascii=False), encoding="utf-8")
+    print(f"{len(tarefas)} imagens pré-anotadas ({n_caixas} caixas, conf ≥ {args.conf}); "
+          f"{n_feitas} já anotadas ficaram de fora")
+    print(f"arquivo: {saida}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Label Studio -> YOLO: preparar, treinar, medir.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("preparar", help="export JSON do Label Studio -> dataset YOLO mascarado")
-    p.add_argument("export")
+    p.add_argument("exports", nargs="+", help="um ou mais export JSON (ex.: manual + correção)")
     p.add_argument("--lote", required=True, help="pasta do lote (a que tem images/ e manifesto.csv)")
     p.add_argument("--val", type=float, default=FRAC_VAL, help="fração final de cada sessão para validação")
     p.set_defaults(func=cmd_preparar)
@@ -253,6 +325,15 @@ def main():
     p.add_argument("-n", type=int, default=50)
     p.add_argument("--dispositivo", default=None)
     p.set_defaults(func=cmd_velocidade)
+    p = sub.add_parser("preanotar", help="gera tarefas do Label Studio com as detecções (para corrigir)")
+    p.add_argument("modelo", help="best.pt")
+    p.add_argument("--lote", required=True)
+    p.add_argument("--exports", nargs="*", default=[], help="exports com as imagens já anotadas (puladas)")
+    p.add_argument("--raiz", default=None, help="LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT (padrão: pasta do usuário)")
+    p.add_argument("--conf", type=float, default=0.3)
+    p.add_argument("--imgsz", type=int, default=1024)
+    p.add_argument("--dispositivo", default=None)
+    p.set_defaults(func=cmd_preanotar)
     args = parser.parse_args()
     args.func(args)
 

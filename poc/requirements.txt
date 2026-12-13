@@ -8,3 +8,4 @@ fastapi
 uvicorn
 windows-capture
 scikit-learn
+ultralytics
